@@ -1084,4 +1084,80 @@ mod tests {
             }
         );
     }
+
+    /// A session editing the one file `b.m4b`, stating what `layout` says it plays — what a probe
+    /// would have read off it, put there without a file to read. The Audible skips a fresh panel
+    /// starts with are cleared, so the lengths a test reads are the file's own.
+    fn editing(layout: Option<taffle::Layout>) -> Session {
+        let mut session = Session::default();
+        session.edit(|panel| {
+            panel.files = vec![PathBuf::from("b.m4b")];
+            panel.skip_leading_text = String::new();
+            panel.skip_trailing_text = String::new();
+        });
+        session.layouts = vec![layout];
+        session
+    }
+
+    #[test]
+    fn what_was_typed_wrong_is_what_the_panel_says() {
+        let mut session = editing(None);
+        session.edit(|panel| panel.pieces_text = "two".into());
+
+        let status = session.status();
+
+        assert!(
+            status.error.contains("two"),
+            "the panel should say what is wrong with what was typed: {:?}",
+            status.error
+        );
+        // A book that is no conversion has no chapters to count and no pieces to preview.
+        assert_eq!(status.chapter_warning, "");
+        assert_eq!(status.pieces_preview, "");
+    }
+
+    #[test]
+    fn a_chapter_plan_longer_than_a_box_plays_is_a_warning_and_not_a_refusal() {
+        let mut session = editing(None);
+        let marks: Vec<String> = (0..=taffle::MAX_CHAPTERS)
+            .map(|at| at.to_string())
+            .collect();
+        session.edit(|panel| panel.chapters_text = marks.join(","));
+
+        let status = session.status();
+
+        assert_eq!(status.error, "");
+        assert_eq!(
+            status.chapter_warning,
+            "100 chapters is more than the 99 a Toniebox plays"
+        );
+    }
+
+    #[test]
+    fn a_book_typed_into_pieces_says_how_long_each_of_them_plays() {
+        // Two chapters, five seconds each.
+        let mut session = editing(Some(taffle::Layout {
+            frames: 480_000,
+            marks: vec![0, 240_000],
+        }));
+        session.edit(|panel| panel.pieces_text = "2".into());
+
+        let status = session.status();
+
+        assert_eq!(status.error, "");
+        assert_eq!(status.pieces_preview, "≈ 0:05 · 0:05");
+    }
+
+    #[test]
+    fn cancelling_raises_the_flag_the_running_batch_was_handed() {
+        let mut session = Session::default();
+        session.add_files(vec![PathBuf::from("a.mp3")]);
+        let (_, batch) = session.convert();
+        let batch = batch.expect("a batch was started");
+        assert!(!batch.cancel.load(std::sync::atomic::Ordering::SeqCst));
+
+        session.cancel();
+
+        assert!(batch.cancel.load(std::sync::atomic::Ordering::SeqCst));
+    }
 }
