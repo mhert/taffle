@@ -37,13 +37,13 @@ ApplicationWindow {
 
     // An empty window instantiates none of what a batch shows — no row, no bar, no line saying
     // what a book came to — so a smoke run of one would boot half the chrome and call it proof.
-    // The drill puts a finished batch behind the window before the first frame is laid out, so
-    // the run that quits on that frame has drawn the whole of it. The queue is then left at its
-    // end: a view creates only the rows it is showing, the drill queues one book for every way a
-    // batch can leave one, and three of those rows stand taller than the third of the window the
-    // queue keeps — so the last of them, the book that was stopped, is drawn only from there. The
-    // rows arrive on the queue's own turn of the event loop rather than with the drill, so the
-    // queue is put at its end where they land (see the queue below).
+    // The drill puts a finished batch behind the window, and the run quits on the first frame
+    // drawn once it is there (see below), so that frame has drawn the whole of it. The queue is
+    // then left at its end: a view creates only the rows it is showing, the drill queues one book
+    // for every way a batch can leave one, and three of those rows stand taller than the third of
+    // the window the queue keeps — so the last of them, the book that was stopped, is drawn only
+    // from there. The rows arrive on the queue's own turn of the event loop rather than with the
+    // drill, so the queue is put at its end where they land (see the queue below).
     //
     // Before any of that, the window says it was built, in every run: a root component that fails
     // to load never gets here, and Qt Bridge ends that run with the code of a clean exit, so this
@@ -54,24 +54,49 @@ ApplicationWindow {
             window.app.smokeDrill()
     }
 
-    // The smoke run leaves on the window's own completion signal rather than after a wall-clock
-    // interval, which would only ever be a guess at how slowly the slowest machine boots.
-    // afterAnimating is emitted on the GUI thread (the other scene graph signals are not) every
-    // time the render loop is about to draw a frame, so the first one is the observable proof
-    // that the whole tree was instantiated and the window came up. Proof of the tree, not of what
-    // the drill put in it: the drill's rows reach the lists on turns of the event loop of their
-    // own, which are posted before anything asks for a frame and so run first — but that is an
-    // order the run relies on, not one it can see. So the run says whether that frame drew them:
-    // the drill's three books in the queue and the one file in the book being edited, or a failed
-    // run where either list is not what the drill left it. A failed run says what the frame held,
-    // since an exit code alone cannot tell a list that never filled from one that filled wrong.
+    // Whether the drill's rows have reached both lists — set once App says so, in a smoke run
+    // alone.
+    property bool drillLanded: false
+    // Whether the smoke run has said how it ends. Qt.exit ends the loop on a turn of its own, and
+    // a frame drawn before that turn would otherwise say it a second time.
+    property bool smokeAnswered: false
+
+    // The drill's rows reach the lists on turns of the event loop of their own, and App says the
+    // drill has landed on a turn it posts behind them, which the event loop runs in the order they
+    // were posted. Where the first frame falls among those turns is the platform's to decide, not
+    // the window's: offscreen has drawn it after the rows were in, and Cocoa — which draws when
+    // AppKit puts the window on screen rather than from a turn posted behind ours — has drawn it
+    // before either list held a single row. So the first frame is no proof of the rows, and the
+    // run does not quit on it. A frame is asked for once the rows are in, since a platform that
+    // had already drawn everything the lists set off would otherwise have nothing left to draw.
+    Connections {
+        target: window.app
+        enabled: window.smokeMode
+
+        function onDrillLanded() {
+            window.drillLanded = true
+            window.update()
+        }
+    }
+
+    // The smoke run leaves on the window's own frames rather than after a wall-clock interval,
+    // which would only ever be a guess at how slowly the slowest machine boots. afterAnimating is
+    // emitted on the GUI thread (the other scene graph signals are not) every time the render loop
+    // is about to draw a frame, so the first one after the drill landed is the observable proof
+    // that the whole tree was instantiated, the window came up, and what the drill put in it is
+    // there to be drawn. The run then says whether that frame drew it: the drill's three books in
+    // the queue and the one file in the book being edited, or a failed run where either list is
+    // not what the drill left it. A failed run says what the frame held, since an exit code alone
+    // cannot tell a list that never filled from one that filled wrong.
     onAfterAnimating: {
-        if (!window.smokeMode)
+        if (!window.smokeMode || !window.drillLanded || window.smokeAnswered)
             return
+        window.smokeAnswered = true
         const drawn = queue.count === 3 && fileList.count === 1
         if (!drawn)
-            console.error("smoke: the first frame drew " + queue.count + " queued books and "
-                          + fileList.count + " files, where the drill leaves 3 and 1")
+            console.error("smoke: the first frame after the drill drew " + queue.count
+                          + " queued books and " + fileList.count
+                          + " files, where the drill leaves 3 and 1")
         Qt.exit(drawn ? 0 : 1)
     }
 

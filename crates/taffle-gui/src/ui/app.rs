@@ -139,6 +139,10 @@ impl App {
     #[qsignal]
     fn status_changed(&mut self);
 
+    /// The smoke drill's rows have reached both lists — see [`App::smoke_drill`].
+    #[qsignal]
+    fn drill_landed(&mut self);
+
     // The accessors below carry plain comments rather than doc comments: qtbridge 0.4 takes a
     // function for a property's getter or setter only where it has no attribute at all, and a doc
     // comment is one.
@@ -433,6 +437,12 @@ impl App {
         let changes = self.session.smoke_drill();
         self.drilled = true;
         self.sync(changes);
+        // The rows reach the lists on turns `sync` posted, so the window cannot tell from the
+        // drill returning that they are in, and the self-test is held to drawing them. This turn
+        // is posted behind those, through the same event loop, which runs turns in the order they
+        // were posted: by the time it says the drill landed, both lists hold its rows.
+        let handle = self.get_thread_handle();
+        handle.invoke_mut(App::drill_landed);
     }
 }
 
