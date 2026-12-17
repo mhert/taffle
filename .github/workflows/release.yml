@@ -522,9 +522,16 @@ jobs:
         # Qt's own binaries rather than anything the runner ships: Qt Bridge for Rust wants Qt
         # 6.10 or newer with qtbase's private headers, which aqt installs, finds it through the
         # qmake on PATH, and compiles its bridge against it; macdeployqt below copies it into
-        # the bundle. 6.12.1 is the version the CI test lanes run. No LD_LIBRARY_PATH
-        # counterpart is needed: linking against Qt's frameworks records an rpath into this
-        # prefix, so the build's own binary finds them wherever it is started from.
+        # the bundle. 6.12.1 is the version the CI test lanes run.
+        #
+        # Qt Bridge for Rust links Qt's frameworks as @rpath/... but records no rpath to resolve
+        # them by (its link flags come from a dependency's build script, which reach no binary of
+        # ours), so RUSTFLAGS records this prefix — the same rpath the CI test lane gives its
+        # binaries. macdeployqt needs it there: it leaves the @rpath/ loads as they are and swaps
+        # the binary's rpath into Qt's prefix for @executable_path/../Frameworks, where it copied
+        # the frameworks. A binary with no such rpath gets the frameworks copied and no rpath
+        # added, and fails to start with every one of them beside it. The swap also means the
+        # bundle carries no path into this runner.
         run: |
           pipx install aqtinstall
           # pipx installs its entry points into PIPX_BIN_DIR, which this image puts on PATH
@@ -535,6 +542,7 @@ jobs:
           qt=$(ls -d "$HOME"/Qt/6.12.1/*/); qt="${qt%/}"
           echo "$qt/bin" >> "$GITHUB_PATH"
           echo "QMAKE=$qt/bin/qmake6" >> "$GITHUB_ENV"
+          echo "RUSTFLAGS=-C link-arg=-Wl,-rpath,$qt/lib" >> "$GITHUB_ENV"
       - name: Build
         # LIBOPUS_STATIC folds Homebrew's libopus.a into both binaries. Without it a tarball
         # would only run on a machine that happens to have Homebrew's opus installed at the
