@@ -362,7 +362,7 @@ jobs:
           # import scanner is pointed at the same QML sources the build compiled and learns
           # from their import lines which QtQuick modules and style plugins to bundle —
           # the same reading macdeployqt and windeployqt are given on their lanes.
-          QML_SOURCES_PATHS: crates/taffle-gui/qml
+          QML_SOURCES_PATHS: crates/taffle-gui/src/ui/qml
           # The plugin ships only the xcb platform by default; the smoke below runs
           # offscreen, so that platform has to ride along too or the self-test would
           # have no platform to boot at all.
@@ -519,7 +519,7 @@ jobs:
           cp target/release/taffle-gui "$app/Contents/MacOS/taffle-gui"
           cp packaging/linux/taffle.icns "$app/Contents/Resources/taffle.icns"
           cp LICENSE README.md stage-gui/
-          macdeployqt "$app" -qmldir=crates/taffle-gui/qml
+          macdeployqt "$app" -qmldir=crates/taffle-gui/src/ui/qml
       - name: Put the bundle through the window's own smoke, with Qt's own build gone
         # The window is proven the only way a bundled Qt tree can be: started. The self-test
         # boots the whole chrome, drives a fake batch through it and exits, so a framework or a
@@ -655,7 +655,7 @@ jobs:
           cp target/release/taffle-gui.exe stage-gui/taffle-gui.exe
           cp LICENSE README.md stage-gui/
           windeployqt --release --include-plugins qoffscreen \
-            --qmldir crates/taffle-gui/qml --no-translations stage-gui/taffle-gui.exe
+            --qmldir crates/taffle-gui/src/ui/qml --no-translations stage-gui/taffle-gui.exe
       - name: Put the MSVC runtime beside the window
         shell: bash
         # crt-static folds that runtime into the command-line binary; it cannot do the same here,
