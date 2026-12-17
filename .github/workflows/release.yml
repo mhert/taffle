@@ -532,12 +532,12 @@ jobs:
         #
         # Qt Bridge for Rust links Qt's frameworks as @rpath/... but records no rpath to resolve
         # them by (its link flags come from a dependency's build script, which reach no binary of
-        # ours), so RUSTFLAGS records this prefix — the same rpath the CI test lane gives its
-        # binaries. macdeployqt needs it there: it leaves the @rpath/ loads as they are and swaps
-        # the binary's rpath into Qt's prefix for @executable_path/../Frameworks, where it copied
-        # the frameworks. A binary with no such rpath gets the frameworks copied and no rpath
-        # added, and fails to start with every one of them beside it. The swap also means the
-        # bundle carries no path into this runner.
+        # ours), so the build below records this prefix into the window — the same rpath the CI
+        # test lane gives its binaries. macdeployqt needs it there: it leaves the @rpath/ loads as
+        # they are and swaps the binary's rpath into Qt's prefix for
+        # @executable_path/../Frameworks, where it copied the frameworks. A binary with no such
+        # rpath gets the frameworks copied and no rpath added, and fails to start with every one
+        # of them beside it. The swap also means the bundle carries no path into this runner.
         run: |
           pipx install aqtinstall
           # pipx installs its entry points into PIPX_BIN_DIR, which this image puts on PATH
@@ -548,14 +548,24 @@ jobs:
           qt=$(ls -d "$HOME"/Qt/6.12.1/*/); qt="${qt%/}"
           echo "$qt/bin" >> "$GITHUB_PATH"
           echo "QMAKE=$qt/bin/qmake6" >> "$GITHUB_ENV"
-          echo "RUSTFLAGS=-C link-arg=-Wl,-rpath,$qt/lib" >> "$GITHUB_ENV"
+          echo "QT_LIB=$qt/lib" >> "$GITHUB_ENV"
       - name: Build
         # LIBOPUS_STATIC folds Homebrew's libopus.a into both binaries. Without it a tarball
         # would only run on a machine that happens to have Homebrew's opus installed at the
         # same prefix.
+        #
+        # The rpath into Qt's prefix is the window's alone, so it is handed to the window's final
+        # link and nothing else: `cargo rustc` passes what follows `--` to that one crate, where
+        # RUSTFLAGS would put it on every link of the job, the command line's included — and the
+        # command line, which links no Qt, would ship carrying a path into this runner. The
+        # dependencies both binaries share are built once either way, because the flag is not on
+        # any of them.
         env:
           LIBOPUS_STATIC: "1"
-        run: cargo build --release --locked -p taffle-cli -p taffle-gui
+        run: |
+          cargo build --release --locked -p taffle-cli
+          cargo rustc --release --locked -p taffle-gui --bin taffle-gui -- \
+            -C "link-arg=-Wl,-rpath,$QT_LIB"
       - name: Both binaries carry their libopus rather than expecting one
         # The window links Qt as frameworks by design and carries a copy of them below, but it
         # decodes Opus through the same static library the command does, so it is held to the
@@ -570,7 +580,13 @@ jobs:
             fi
           done
       - name: Stage the command line
+        # The command line links no Qt, so it is held to carrying no rpath into Qt's prefix on
+        # this runner: the build above gives that rpath to the window alone.
         run: |
+          if otool -l target/release/taffle | grep -qF "$QT_LIB"; then
+            echo "::error::taffle carries an rpath into $QT_LIB, which only the window needs"
+            exit 1
+          fi
           mkdir -p stage
           cp target/release/taffle stage/taffle
           cp LICENSE README.md stage/
