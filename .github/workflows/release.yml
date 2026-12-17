@@ -660,8 +660,16 @@ jobs:
         # ships a win64_msvc2022_64 build, matching the runner's MSVC 2022. Windows reads no
         # rpath, so Qt's DLLs are found through PATH — and that entry has to be a native path,
         # which is why this step is PowerShell rather than bash.
+        #
+        # aqt from a pinned commit of its own repository rather than its latest release: from 6.12
+        # on, Qt's online repository keeps each Windows compiler's build in a directory of its own
+        # (qt6_6121_msvc2022_64 rather than one qt6_6121 for all), and aqtinstall 3.3.0 — the
+        # newest on PyPI — still asks for the old single Updates.xml and finds nothing. Its master
+        # reads the new layout. The pin is a commit hash, so what runs here cannot change under
+        # this workflow; it goes back to a PyPI version once a release carries the fix. The other
+        # platforms' repositories kept their layout, so their lanes stay on the release.
         run: |
-          pipx install aqtinstall
+          pipx install "git+https://github.com/miurahr/aqtinstall@4c759852b1108cc801d8e24979136b895b5155d4"
           aqt install-qt windows desktop 6.12.1 win64_msvc2022_64 -O "$HOME\Qt"
           $qt = (Get-ChildItem -Directory "$HOME\Qt\6.12.1")[0].FullName
           Add-Content -Path $env:GITHUB_PATH -Value "$qt\bin"
