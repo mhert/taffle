@@ -221,12 +221,13 @@ jobs:
           # ca-certificates: the container has none, so the rustup installer's
           # HTTPS download fails with a curl (77) certificate error otherwise.
           # python3: scripts/smoke.sh writes its test WAV with it.
-          # The qt6 dev packages, qtbase's private headers among them, are what qtbridge compiles
-          # its bridge against; the qml6 modules are what the installed binary imports at run
-          # time, which is what the smoke below exercises.
+          # The qt6 dev packages, the private headers of qtbase and qtdeclarative among them, are
+          # what qtbridge compiles its bridge against (Debian ships each module's private headers
+          # apart from its public ones); the qml6 modules are what the installed binary imports
+          # at run time, which is what the smoke below exercises.
           apt-get install -y --no-install-recommends \
             ca-certificates curl git build-essential pkg-config libopus-dev python3 \
-            qt6-base-dev qt6-base-private-dev qt6-declarative-dev \
+            qt6-base-dev qt6-base-private-dev qt6-declarative-dev qt6-declarative-private-dev \
             qml6-module-qtqml qml6-module-qtqml-models qml6-module-qtqml-workerscript \
             qml6-module-qtquick qml6-module-qtquick-controls qml6-module-qtquick-layouts \
             qml6-module-qtquick-templates qml6-module-qtquick-window \
