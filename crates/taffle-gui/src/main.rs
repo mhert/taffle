@@ -1,8 +1,10 @@
 //! Thin GUI frontend around the `taffle` library: the Qt boot, the smoke self-test, and
 //! nothing else — everything the chrome does lives behind `bridge`.
 
+mod book;
 mod bridge;
 mod plan;
+mod rows;
 mod worker;
 
 use std::process::ExitCode;
