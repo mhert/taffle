@@ -317,3 +317,28 @@ every constant it states.
 ## License
 
 Licensed under the MIT license ([LICENSE](LICENSE)).
+
+### Third-party licences
+
+The command line links nothing under the LGPL. The window does, twice:
+
+- It is built on [Qt Bridge for Rust](https://crates.io/crates/qtbridge) (the `qtbridge` crates,
+  0.4.1, by The Qt Company), which it takes under the **LGPL-3.0** and links **statically** into
+  `taffle-gui`. What lets anybody run the window with a modified Qt Bridge is this repository:
+  its complete source, with `Cargo.lock` pinning the exact versions a release was built from. A
+  `[patch.crates-io]` entry pointing at the modified crates and
+  `cargo build --release -p taffle-gui` relink it.
+- It draws itself with **Qt 6**, which it takes under the **LGPL-3.0** and links dynamically.
+  The Debian, Ubuntu and Arch packages use the distribution's Qt; the AppImage, the macOS bundle
+  and the Windows zip and installer carry Qt 6.12.1 as separate libraries that can be swapped for
+  another build of the same version. Qt's source is at
+  [download.qt.io](https://download.qt.io/official_releases/qt/6.12/6.12.1/), and the
+  third-party components Qt contains are listed in
+  [Licenses Used in Qt](https://doc.qt.io/qt-6/licenses-used-in-qt.html).
+
+Every window artifact carries [`THIRD-PARTY-NOTICES.txt`](packaging/licenses/THIRD-PARTY-NOTICES.txt)
+saying the same, together with the [LGPL-3.0](packaging/licenses/LGPL-3.0.txt) and the
+[GPL-3.0](packaging/licenses/GPL-3.0.txt) it adds its permissions to: beside the program in the
+macOS tarball and the Windows zip and install directory, in `/usr/share/doc/taffle-gui/` in the
+deb, in `/usr/share/licenses/taffle-gui/` in the Arch package, and in `usr/share/doc/taffle-gui/`
+inside the AppImage (`--appimage-extract` unpacks it).

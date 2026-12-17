@@ -1,0 +1,50 @@
+Third-party notices for taffle-gui, the Taffle window
+=====================================================
+
+taffle-gui itself is licensed under the MIT license (LICENSE, beside this file or at the root
+of the source). It is built on two pieces of other people's work that come under the GNU
+Lesser General Public License, version 3. The LGPL-3.0 is a set of additional permissions on
+top of the GNU General Public License, version 3, so both texts travel with this file:
+LGPL-3.0.txt and GPL-3.0.txt.
+
+Qt Bridge for Rust
+------------------
+
+  What:     the crates qtbridge, qtbridge-runtime, qtbridge-interfaces, qtbridge-type-lib,
+            qtbridge-gen and qtbridge-build-utils, version 0.4.1
+  Who:      Copyright (C) The Qt Company Ltd.
+  Licence:  LGPL-3.0-only (or a commercial licence from The Qt Company; this program takes it
+            under the LGPL-3.0)
+  How:      compiled and linked statically into the taffle-gui executable
+  Source:   https://crates.io/crates/qtbridge/0.4.1
+            https://code.qt.io/cgit/qt/qtbridge-rust.git/
+
+Because the library is linked statically, what lets you run taffle-gui with a modified version
+of it is taffle's own complete source, which is public:
+
+  https://github.com/mhert/taffle
+
+Cargo.lock in that source pins every crate to the exact version a release was built from.
+Point a [patch.crates-io] entry in the workspace Cargo.toml at your modified copy of the
+qtbridge crates and run `cargo build --release -p taffle-gui`; the result is the same program
+linked against your library.
+
+Qt
+--
+
+  What:     the Qt 6 libraries the window draws itself with — Qt Core, Qt Gui, Qt Qml, Qt Quick,
+            Qt Quick Controls, Qt Quick Layouts and Qt Quick Dialogs (the qtbase and
+            qtdeclarative modules), with the plugins they load
+  Who:      Copyright (C) The Qt Company Ltd. and other contributors
+  Licence:  LGPL-3.0 (Qt is also available under the GPL and under commercial licences; this
+            program takes it under the LGPL-3.0)
+  How:      linked dynamically. The Debian, Ubuntu and Arch packages use the Qt the distribution
+            installs and carry none of their own. The AppImage, the macOS app bundle and the
+            Windows zip and installer carry Qt 6.12.1 as the separate shared libraries,
+            frameworks and DLLs Qt's own deployment tools put beside the program, and each of
+            them can be replaced with a build of your own of the same Qt version.
+  Source:   https://download.qt.io/official_releases/qt/6.12/6.12.1/
+            https://code.qt.io/cgit/qt/
+
+Qt in turn contains third-party components under licences of their own; they are listed at
+https://doc.qt.io/qt-6/licenses-used-in-qt.html.
