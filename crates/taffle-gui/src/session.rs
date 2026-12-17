@@ -987,4 +987,101 @@ mod tests {
         s.adopt(Event::BatchDone);
         assert!(!s.converting());
     }
+
+    #[test]
+    fn each_row_operation_reports_the_rows_it_moved() {
+        let mut s = with_queue(vec![ready("x.mp3"), ready("y.mp3")], vec![]);
+        s.add_files(vec![
+            PathBuf::from("a.mp3"),
+            PathBuf::from("b.mp3"),
+            PathBuf::from("c.mp3"),
+        ]);
+
+        assert_eq!(
+            s.remove_file(1),
+            Changes {
+                files: vec![RowChange::Removed { at: 1 }],
+                ..Changes::default()
+            }
+        );
+        assert_eq!(
+            s.move_file(0, 1),
+            Changes {
+                files: vec![RowChange::Moved { from: 0, to: 1 }],
+                ..Changes::default()
+            }
+        );
+        assert_eq!(
+            s.panel().files,
+            vec![PathBuf::from("c.mp3"), PathBuf::from("a.mp3")]
+        );
+        assert_eq!(
+            s.remove_row(1),
+            Changes {
+                queue: vec![RowChange::Removed { at: 1 }],
+                ..Changes::default()
+            }
+        );
+        assert_eq!(s.books().len(), 1);
+        assert_eq!(
+            s.clear(),
+            Changes {
+                files: vec![RowChange::Reset],
+                queue: vec![RowChange::Reset],
+                fields: true
+            }
+        );
+        assert!(s.books().is_empty() && s.panel().files.is_empty());
+    }
+
+    #[test]
+    fn reopening_into_an_empty_panel_takes_the_row_out_and_fills_the_fields() {
+        let mut s = with_queue(vec![ready("a.mp3")], vec![]);
+        assert_eq!(
+            s.reopen_row(0),
+            Changes {
+                files: vec![RowChange::Reset],
+                queue: vec![RowChange::Removed { at: 0 }],
+                fields: true
+            }
+        );
+        assert!(s.books().is_empty());
+        assert_eq!(s.panel().files, vec![PathBuf::from("a.mp3")]);
+    }
+
+    #[test]
+    fn reopening_over_a_filled_panel_queues_it_before_taking_the_row_out() {
+        let mut s = with_queue(vec![ready("a.mp3")], vec![]);
+        s.add_files(vec![PathBuf::from("b.mp3")]);
+        assert_eq!(
+            s.reopen_row(0),
+            Changes {
+                files: vec![RowChange::Reset],
+                queue: vec![
+                    RowChange::Inserted { at: 1, count: 1 },
+                    RowChange::Removed { at: 0 }
+                ],
+                fields: true
+            }
+        );
+        assert_eq!(s.books().len(), 1);
+        assert_eq!(row(&s, 0).title(), "b");
+        assert_eq!(s.panel().files, vec![PathBuf::from("a.mp3")]);
+    }
+
+    #[test]
+    fn converting_a_filled_panel_reports_it_queued_and_a_fresh_panel() {
+        let mut s = Session::default();
+        s.add_files(vec![PathBuf::from("a.mp3")]);
+        let (changes, batch) = s.convert();
+        assert_eq!(batch.map(|batch| batch.jobs.len()), Some(1));
+        assert_eq!(
+            changes,
+            Changes {
+                files: vec![RowChange::Reset],
+                queue: vec![RowChange::Inserted { at: 0, count: 1 }],
+                fields: true
+            }
+        );
+    }
 }
