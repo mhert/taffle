@@ -116,17 +116,16 @@ slower and wants a CMake older than 4; installing the system library is the shor
 road. Nothing is needed at runtime — a released binary carries what it needs.
 
 The window needs **Qt 6.10 or newer** on top of that (6.12 recommended), the development
-files rather than the libraries alone, qtbase's private headers among them: it is built on
-[Qt Bridge for Rust](https://crates.io/crates/qtbridge), which compiles its bridge against
-that Qt and finds it through `qmake6` (or `qmake`) on `PATH` — there is no build script of the
-crate's own. That is `qt6-base-dev`, `qt6-base-private-dev` and `qt6-declarative-dev` on
-Debian and Ubuntu (Ubuntu 26.04 or newer; older releases ship too old a Qt), `qt6-base`
-and `qt6-declarative` on Arch, `qt` on Homebrew; Qt's own installer and aqt ship the
-private headers with every Qt. Qt is
-needed where the window runs, too, for the QtQuick modules its chrome imports: Arch and
-Homebrew ship those in the same packages, Debian and Ubuntu split them into
-`qml6-module-qtquick*` packages of their own, and the `taffle-gui` deb names every one it
-loads.
+files rather than the libraries alone, qtbase's and qtdeclarative's private headers among
+them: it is built on [Qt Bridge for Rust](https://crates.io/crates/qtbridge), which compiles
+its bridge against that Qt and finds it through `qmake6` (or `qmake`) on `PATH` — there is no
+build script of the crate's own. That is `qt6-base-dev`, `qt6-base-private-dev`,
+`qt6-declarative-dev` and `qt6-declarative-private-dev` on Debian and Ubuntu (Ubuntu 26.04 or
+newer; older releases ship too old a Qt), `qt6-base` and `qt6-declarative` on Arch, `qt` on
+Homebrew; Qt's own installer and aqt ship the private headers with every Qt. Qt is needed
+where the window runs, too, for the QtQuick modules its chrome imports: Arch and Homebrew
+ship those in the same packages, Debian and Ubuntu split them into `qml6-module-qtquick*`
+packages of their own, and the `taffle-gui` deb names every one it loads.
 
 ## Usage
 

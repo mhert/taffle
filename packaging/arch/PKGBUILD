@@ -7,8 +7,9 @@ pkgdesc="Convert audiobooks and music into Tonie Audio Format (TAF) files"
 arch=('x86_64')
 url="https://github.com/mhert/taffle"
 license=('MIT')
-# Qt Bridge for Rust needs Qt 6.10 or newer with qtbase's private headers; Arch's qt6-base
-# carries those headers itself, so the makedepends need nothing beside it.
+# Qt Bridge for Rust needs Qt 6.10 or newer with qtbase's and qtdeclarative's private headers;
+# Arch's qt6-base and qt6-declarative carry those headers themselves, so the makedepends need
+# nothing beside them.
 makedepends=('rust' 'qt6-base' 'qt6-declarative')
 
 # !lto: with makepkg's lto on, the cc crate compiles the C++ shims Qt Bridge for Rust builds
