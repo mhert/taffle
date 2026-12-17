@@ -26,12 +26,19 @@ sha256sum --ignore-missing -c SHA256SUMS
 # macOS ships no sha256sum: shasum -a 256 --ignore-missing -c SHA256SUMS
 ```
 
-**Debian and Ubuntu** — two packages per distro, each linking that distro's own libopus.
-Install either or both, and take the files built for the distro you are on:
+**Debian and Ubuntu** — the command as a package for Debian 13 and Ubuntu 24.04, each
+linking that distro's own libopus; take the file built for the distro you are on:
 
 ```sh
 sudo apt install ./taffle-cli_<version>_amd64_debian13.deb
-sudo apt install ./taffle-gui_<version>_amd64_debian13.deb
+```
+
+The window is packaged for Ubuntu 26.04 only: it needs Qt 6.10 or newer, and 26.04 is the
+first Debian or Ubuntu to ship one. On Debian 13 and Ubuntu 24.04 take the AppImage below
+for the window instead.
+
+```sh
+sudo apt install ./taffle-gui_<version>_amd64_ubuntu26.04.deb
 ```
 
 `taffle-cli` takes the place of the `taffle` package earlier releases carried: installing it over
@@ -46,7 +53,8 @@ sudo pacman -U taffle-gui-<version>-1-x86_64.pkg.tar.zst
 
 **Other Linux** — the window as an AppImage: one file carrying the Qt it draws itself
 with and the libopus it decodes through, for the distros the packages above were not
-built for. It runs on a glibc of 2.35 or newer — Ubuntu 22.04, Debian 12, and anything
+built for — Debian 13 and Ubuntu 24.04 among them, whose Qt is too old for the window's
+package. It runs on a glibc of 2.35 or newer — Ubuntu 22.04, Debian 12, and anything
 younger. Nothing is installed: make it executable and run it.
 
 ```sh
@@ -107,10 +115,14 @@ Building needs a C toolchain and **libopus** — `libopus-dev` on Debian and Ubu
 slower and wants a CMake older than 4; installing the system library is the shorter
 road. Nothing is needed at runtime — a released binary carries what it needs.
 
-The window needs **Qt 6** on top of that, the development files rather than the
-libraries alone: its build script compiles the chrome into a QML module, and finds Qt
-through `qmake6` (or `qmake`) on `PATH`. That is `qt6-base-dev` and `qt6-declarative-dev`
-on Debian and Ubuntu, `qt6-base` and `qt6-declarative` on Arch, `qt` on Homebrew. Qt is
+The window needs **Qt 6.10 or newer** on top of that (6.12 recommended), the development
+files rather than the libraries alone, qtbase's private headers among them: it is built on
+[Qt Bridge for Rust](https://crates.io/crates/qtbridge), which compiles its bridge against
+that Qt and finds it through `qmake6` (or `qmake`) on `PATH` — there is no build script of the
+crate's own. That is `qt6-base-dev`, `qt6-base-private-dev` and `qt6-declarative-dev` on
+Debian and Ubuntu (Ubuntu 26.04 or newer; older releases ship too old a Qt), `qt6-base`
+and `qt6-declarative` on Arch, `qt` on Homebrew; Qt's own installer and aqt ship the
+private headers with every Qt. Qt is
 needed where the window runs, too, for the QtQuick modules its chrome imports: Arch and
 Homebrew ship those in the same packages, Debian and Ubuntu split them into
 `qml6-module-qtquick*` packages of their own, and the `taffle-gui` deb names every one it
