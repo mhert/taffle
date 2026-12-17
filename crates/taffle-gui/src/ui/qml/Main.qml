@@ -44,8 +44,15 @@ ApplicationWindow {
     // queue keeps — so the last of them, the book that was stopped, is drawn only from there. The
     // rows arrive on the queue's own turn of the event loop rather than with the drill, so the
     // queue is put at its end where they land (see the queue below).
-    Component.onCompleted: if (window.smokeMode)
-        window.app.smokeDrill()
+    //
+    // Before any of that, the window says it was built, in every run: a root component that fails
+    // to load never gets here, and Qt Bridge ends that run with the code of a clean exit, so this
+    // call is the only thing that tells the process its window came up.
+    Component.onCompleted: {
+        window.app.windowLoaded()
+        if (window.smokeMode)
+            window.app.smokeDrill()
+    }
 
     // The smoke run leaves on the window's own completion signal rather than after a wall-clock
     // interval, which would only ever be a guess at how slowly the slowest machine boots.

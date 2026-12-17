@@ -30,6 +30,9 @@ pub(crate) struct App {
     status: Status,
     /// True when the process was started with `--smoke`: only then does the drill run.
     smoke: bool,
+    /// True once the window has said it was built: what tells a run whose window came up from one
+    /// whose window never loaded, which Qt Bridge ends with the code of a clean exit.
+    loaded: bool,
     /// True once the drill has run: what tells a smoke run that drew its window from one that
     /// never loaded it.
     drilled: bool,
@@ -409,6 +412,14 @@ impl App {
         self.sync(changes);
     }
 
+    /// Says the window was built. The window calls it from its own completion, which no root
+    /// component that failed to load ever reaches, so it is what `main` tells a run whose window
+    /// came up from one whose window never did — every run, not only the self-test.
+    #[qslot]
+    fn window_loaded(&mut self) {
+        self.loaded = true;
+    }
+
     /// Puts a made-up book through a made-up conversion, so that the self-test run draws the
     /// chrome a batch draws — see [`Session::smoke_drill`]. Nothing is converted, read or written.
     #[qslot]
@@ -439,10 +450,16 @@ impl App {
             session,
             status,
             smoke,
+            loaded: false,
             drilled: false,
             files,
             queue,
         }
+    }
+
+    /// Whether the window was built — see [`App::window_loaded`].
+    pub(crate) fn loaded(&self) -> bool {
+        self.loaded
     }
 
     /// Whether the smoke drill has run — which it does from the window's own completion, so a
