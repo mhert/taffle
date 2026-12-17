@@ -59,6 +59,10 @@ jobs:
             qml6-module-qtquick qml6-module-qtquick-controls qml6-module-qtquick-layouts \
             qml6-module-qtquick-templates qml6-module-qtquick-window \
             qml6-module-qtquick-dialogs
+          # qt6-base-dev links only qmake6 into /usr/bin; the plain `qmake` that qtbridge looks
+          # for on PATH exists only in /usr/lib/qt6/bin, where qmake6 itself lives.
+          echo /usr/lib/qt6/bin >> "$GITHUB_PATH"
+          echo "QMAKE=/usr/lib/qt6/bin/qmake6" >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # The runner image's rustup is not in the container; install it with no toolchain, and let
       # `rustup show` fetch the one rust-toolchain.toml names.
@@ -118,11 +122,10 @@ jobs:
       # Qt's own 6.12.1 binaries rather than whatever the platform ships: Qt Bridge for Rust
       # wants Qt 6.10 or newer with qtbase's private headers, which aqt installs and which
       # Ubuntu 24.04's 6.4 lacks. The clippy lane gets the same from Ubuntu 26.04's packages;
-      # what tests the distro's Qt at run time is the release lane, which installs that package
-      # and runs the self-test against it under a 30-second bound. Nothing here sets
-      # QT_QPA_PLATFORM or QT_QUICK_BACKEND — the smoke test puts both on the child it spawns, so
-      # that run is the same on a bare runner as on a desktop. qtbridge locates Qt through the
-      # qmake on PATH, which is why each lane puts Qt's bin directory there.
+      # running the window against a distro's Qt is the job of the deb lane, not these. Nothing
+      # here sets QT_QPA_PLATFORM or QT_QUICK_BACKEND — the smoke test puts both on the child it
+      # spawns, so that run is the same on a bare runner as on a desktop. qtbridge locates Qt
+      # through the qmake on PATH, which is why each lane puts Qt's bin directory there.
       - name: Install Qt 6.12.1 via aqt (Linux)
         if: runner.os == 'Linux'
         # aqt ships only Qt's own binaries, so install the system libraries QtGui and
@@ -160,8 +163,8 @@ jobs:
       - name: Install Qt 6.12.1 via aqt (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
-        # 6.12 ships a win64_msvc2022_64 build, matching the runner's MSVC 2022. Windows reads no rpath,
-        # so Qt's DLLs are found through PATH — and that entry has to be a native path,
+        # 6.12 ships a win64_msvc2022_64 build, matching the runner's MSVC 2022. Windows reads no
+        # rpath, so Qt's DLLs are found through PATH — and that entry has to be a native path,
         # which is why this step is PowerShell rather than bash.
         run: |
           pipx install aqtinstall
