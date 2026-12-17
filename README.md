@@ -27,19 +27,22 @@ sha256sum --ignore-missing -c SHA256SUMS
 ```
 
 **Debian and Ubuntu** — the command as a package for Debian 13 and Ubuntu 24.04, each
-linking that distro's own libopus; take the file built for the distro you are on:
+linking that distro's own libopus; take the file built for the distro you are on. Ubuntu
+26.04 has no command package of its own: take the Ubuntu 24.04 one, which installs there
+and asks for nothing but libopus.
 
 ```sh
 sudo apt install ./taffle-cli_<version>_amd64_debian13.deb
 ```
 
 The window is packaged for Ubuntu 26.04 only: it needs Qt 6.10 or newer, and 26.04 is the
-first Debian or Ubuntu to ship one. On Debian 13 and Ubuntu 24.04 take the AppImage below
-for the window instead.
+first Debian or Ubuntu to ship one.
 
 ```sh
 sudo apt install ./taffle-gui_<version>_amd64_ubuntu26.04.deb
 ```
+
+On Debian 13 and Ubuntu 24.04 the window comes as the AppImage below instead.
 
 `taffle-cli` takes the place of the `taffle` package earlier releases carried: installing it over
 that one replaces it rather than colliding with it.
