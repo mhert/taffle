@@ -48,13 +48,16 @@ jobs:
       # wants a CMake older than 4.
       #
       # taffle-gui finds Qt through the qmake on PATH, so `--all-targets` needs Qt's development
-      # files, qtbase's private headers (qt6-base-private-dev), and the qml6 modules its QML
-      # imports. Running the chrome offscreen happens in the test lanes, not here.
+      # files, the private headers of both qtbase (qt6-base-private-dev) and qtdeclarative
+      # (qt6-declarative-private-dev) — Qt Bridge's runtime reaches into QtQml's private
+      # qqmldata_p.h, and Debian ships each module's private headers apart from its public
+      # ones — and the qml6 modules its QML imports. Running the chrome offscreen happens in the
+      # test lanes, not here.
       - run: |
           apt-get update
           apt-get install -y --no-install-recommends \
             build-essential curl ca-certificates git pkg-config libopus-dev \
-            qt6-base-dev qt6-base-private-dev qt6-declarative-dev \
+            qt6-base-dev qt6-base-private-dev qt6-declarative-dev qt6-declarative-private-dev \
             qml6-module-qtqml qml6-module-qtqml-models qml6-module-qtqml-workerscript \
             qml6-module-qtquick qml6-module-qtquick-controls qml6-module-qtquick-layouts \
             qml6-module-qtquick-templates qml6-module-qtquick-window \
