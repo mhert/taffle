@@ -69,20 +69,28 @@ fn main() -> ExitCode {
         queue.clone(),
     )));
     ui::embed();
-    // A root component that fails to load is reported on stderr and ends the event loop at once,
-    // with the code a clean exit has — which is why the smoke test reads stderr rather than
-    // trusting the code alone.
     let code = QApp::new()
         .application_name("Taffle")
         .register::<App>()
         .register::<FileList>()
         .register::<Queue>()
-        .set_initial_object("app", app)
+        .set_initial_object("app", app.clone())
         .set_initial_object("files", files)
         .set_initial_object("queue", queue)
         .set_initial_property("smokeMode", &cli.smoke)
         .load_qml_from_file(ui::MAIN_QML)
         .run();
+    // A root component that fails to load is reported on stderr and ends the event loop at once,
+    // with the code a clean exit has: Qt Bridge offers no way to hear of the failure itself. A
+    // smoke run is held to it all the same, because the release lanes read its exit code alone —
+    // the drill runs from the window's own completion, so a run that never drilled never drew its
+    // window, whatever the code says. An ordinary run that fails to load still exits 0: it has
+    // nothing to tell a window that never came from one that was closed.
+    let drilled = app.try_borrow().is_ok_and(|app| app.drilled());
+    if cli.smoke && !drilled {
+        eprintln!("error: the window never loaded");
+        return ExitCode::FAILURE;
+    }
     u8::try_from(code).map_or(ExitCode::FAILURE, ExitCode::from)
 }
 
@@ -131,28 +139,9 @@ mod tests {
         held
     }
 
-    /// End-to-end QML smoke test: boots the real binary under Qt's `offscreen` platform in
-    /// `--smoke` mode, which instantiates the whole chrome and drives a fake batch through it,
-    /// then exits. Any QML error (bad property, missing type, broken binding) surfaces as a
-    /// diagnostic on stderr and fails the test; a run that never finishes fails it too, at the
-    /// deadline below.
-    ///
-    /// Lives in the binary's unit tests because the crate is a binary alone: there is no library
-    /// target for a `tests/` integration target to link against.
-    #[test]
-    fn smoke_boots_the_chrome_headless() {
-        /// The whole budget one smoke run gets before it is killed and reported as stuck. The
-        /// boot it waits on takes 0.05 s offscreen on the machine this was written on, so the
-        /// rest is headroom for a cold, loaded CI box rather than time the work needs. What
-        /// the value has to clear is any honest boot; what it has to stay far below is the CI
-        /// job timeout, so a run that will never finish is reported here instead of being
-        /// swallowed when the job is killed.
-        const DEADLINE: Duration = Duration::from_secs(30);
-        /// How often the run is checked for having finished: short enough to add nothing
-        /// measurable to a boot counted in tens of milliseconds, long enough to leave the CPU
-        /// alone while waiting.
-        const POLL: Duration = Duration::from_millis(10);
-
+    /// The plain `taffle-gui` binary, built by cargo into the very directory this test binary
+    /// stands in.
+    fn built_binary() -> std::path::PathBuf {
         // <target>/<profile>/deps/taffle_gui-<hash> → <target>/<profile>/taffle-gui
         let mut binary = std::env::current_exe().expect("test binary path");
         binary.pop();
@@ -207,6 +196,33 @@ mod tests {
             "expected the taffle-gui binary at {}",
             binary.display()
         );
+
+        binary
+    }
+
+    /// End-to-end QML smoke test: boots the real binary under Qt's `offscreen` platform in
+    /// `--smoke` mode, which instantiates the whole chrome and drives a fake batch through it,
+    /// then exits. Any QML error (bad property, missing type, broken binding) surfaces as a
+    /// diagnostic on stderr and fails the test; a run that never finishes fails it too, at the
+    /// deadline below.
+    ///
+    /// Lives in the binary's unit tests because the crate is a binary alone: there is no library
+    /// target for a `tests/` integration target to link against.
+    #[test]
+    fn smoke_boots_the_chrome_headless() {
+        /// The whole budget one smoke run gets before it is killed and reported as stuck. The
+        /// boot it waits on takes 0.05 s offscreen on the machine this was written on, so the
+        /// rest is headroom for a cold, loaded CI box rather than time the work needs. What
+        /// the value has to clear is any honest boot; what it has to stay far below is the CI
+        /// job timeout, so a run that will never finish is reported here instead of being
+        /// swallowed when the job is killed.
+        const DEADLINE: Duration = Duration::from_secs(30);
+        /// How often the run is checked for having finished: short enough to add nothing
+        /// measurable to a boot counted in tens of milliseconds, long enough to leave the CPU
+        /// alone while waiting.
+        const POLL: Duration = Duration::from_millis(10);
+
+        let binary = built_binary();
 
         // Nothing of the conversion is real, so nothing of it may land on a disk: the run is held
         // to adding nothing to the directory it was started in, taking nothing out of it and
@@ -281,6 +297,27 @@ mod tests {
             before,
             "the smoke run changed what stands in {}",
             started_in.display()
+        );
+    }
+
+    /// A smoke run whose window never loads fails by its exit code alone, which is all the release
+    /// lanes read: a Qt Quick Controls style the machine does not have fails the load outright,
+    /// and Qt Bridge ends that run with the code of a clean exit.
+    #[test]
+    fn a_smoke_run_whose_window_never_loads_fails() {
+        let output = std::process::Command::new(built_binary())
+            .arg("--smoke")
+            .env("QT_QPA_PLATFORM", "offscreen")
+            .env("QT_QUICK_BACKEND", "software")
+            .env("QT_QUICK_CONTROLS_STYLE", "TaffleNoSuchStyle")
+            .env("QT_FORCE_STDERR_LOGGING", "1")
+            .output()
+            .expect("running taffle-gui --smoke");
+
+        assert!(
+            !output.status.success(),
+            "a smoke run that never loaded its window exited cleanly:\n{}",
+            String::from_utf8_lossy(&output.stderr)
         );
     }
 }

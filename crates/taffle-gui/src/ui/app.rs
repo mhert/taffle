@@ -30,6 +30,9 @@ pub(crate) struct App {
     status: Status,
     /// True when the process was started with `--smoke`: only then does the drill run.
     smoke: bool,
+    /// True once the drill has run: what tells a smoke run that drew its window from one that
+    /// never loaded it.
+    drilled: bool,
     /// The files of the book being edited, as the window lists them.
     files: Rc<RefCell<FileList>>,
     /// The queue, as the window lists it.
@@ -417,6 +420,7 @@ impl App {
             return;
         }
         let changes = self.session.smoke_drill();
+        self.drilled = true;
         self.sync(changes);
     }
 }
@@ -435,9 +439,16 @@ impl App {
             session,
             status,
             smoke,
+            drilled: false,
             files,
             queue,
         }
+    }
+
+    /// Whether the smoke drill has run — which it does from the window's own completion, so a
+    /// smoke run whose window never loaded has not.
+    pub(crate) fn drilled(&self) -> bool {
+        self.drilled
     }
 
     /// Adopts one word from the running batch, on the GUI thread its handle put it on.
