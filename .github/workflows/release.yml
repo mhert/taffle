@@ -131,8 +131,8 @@ jobs:
 
   # Distro-native Debian/Ubuntu packages of the command: each builds in its own distro
   # container so the binary links that distro's libopus and the Depends resolve against it.
-  # The window is not built here: Qt Bridge for Rust needs Qt 6.10 or newer with qtbase's
-  # private headers, and neither of these distros carries that Qt. It gets a deb of its own
+  # The window is not built here: Qt Bridge for Rust needs Qt 6.10 or newer with qtbase's and
+  # qtdeclarative's private headers, and neither of these distros carries that Qt. It gets a deb of its own
   # in deb-gui below, on the one distro that does; users of these two take the AppImage.
   deb:
     needs: prepare
@@ -205,8 +205,8 @@ jobs:
         with: { name: "deb-${{ matrix.tag }}", path: "*.deb" }
 
   # The window's Debian/Ubuntu package, built on Ubuntu 26.04 alone: Qt Bridge for Rust needs
-  # Qt 6.10 or newer with qtbase's private headers, and 26.04 is the first Ubuntu to ship that
-  # Qt (6.10.2) — Ubuntu 24.04's 6.4 and Debian 13's 6.8 are both too old. Built in the distro's
+  # Qt 6.10 or newer with qtbase's and qtdeclarative's private headers, and 26.04 is the first
+  # Ubuntu to ship that Qt (6.10.2) — Ubuntu 24.04's 6.4 and Debian 13's 6.8 are both too old. Built in the distro's
   # own container for the same reason the command's debs are: the binary links that distro's
   # Qt and libopus, and the Depends resolve against it.
   deb-gui:
@@ -232,8 +232,11 @@ jobs:
             qml6-module-qtquick qml6-module-qtquick-controls qml6-module-qtquick-layouts \
             qml6-module-qtquick-templates qml6-module-qtquick-window \
             qml6-module-qtquick-dialogs
-          # qt6-base-dev links only qmake6 into /usr/bin; the plain `qmake` that qtbridge looks
-          # for on PATH exists only in /usr/lib/qt6/bin, where qmake6 itself lives.
+          # qtbridge's build finds Qt through qt-build-utils, which reads $QMAKE first and only
+          # then looks for qmake6 or qmake on PATH; QMAKE names the one this lane means. Qt's bin
+          # directory goes on PATH as well because that is what qtbridge documents as its
+          # requirement — qt6-base-dev links only qmake6 into /usr/bin, and the plain `qmake`
+          # it names exists only in /usr/lib/qt6/bin, where qmake6 itself lives.
           echo /usr/lib/qt6/bin >> "$GITHUB_PATH"
           echo "QMAKE=/usr/lib/qt6/bin/qmake6" >> "$GITHUB_ENV"
           # gh is not in the distro repos, and the release upload runs inside this
@@ -282,8 +285,9 @@ jobs:
           # the same 30 seconds that test allows the run, so a boot that never finishes fails here
           # instead of sitting until the job's own ceiling with nothing said.
           #
-          # This is also the only place a distro Qt runs this chrome at all — the CI test lanes
-          # run Qt's own 6.12.1 — so this is where Ubuntu's 6.10 build of it is proven.
+          # This and the Arch lane below are the only places a distro's own Qt runs this chrome
+          # at all — the CI test lanes run Qt's own 6.12.1 — so this is where Ubuntu's 6.10 build
+          # of it is proven, as the Arch lane proves Arch's.
           QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software QT_QUICK_CONTROLS_STYLE=Basic \
             QT_FORCE_STDERR_LOGGING=1 timeout 30 taffle-gui --smoke
       - name: Upload
@@ -405,7 +409,8 @@ jobs:
           # nothing); glob the created directory rather than assuming what it is named on disk.
           aqt install-qt linux desktop 6.12.1 linux_gcc_64 -O "$HOME/Qt"
           qt=$(ls -d "$HOME"/Qt/6.12.1/*/); qt="${qt%/}"
-          # qtbridge locates Qt through the qmake on PATH.
+          # qtbridge's build reads $QMAKE first and the qmake on PATH after it; see the deb-gui
+          # job.
           echo "$qt/bin" >> "$GITHUB_PATH"
           echo "QMAKE=$qt/bin/qmake6" >> "$GITHUB_ENV"
           # linuxdeploy resolves the binary's Qt libraries through the loader path, so
@@ -500,8 +505,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     # 60 rather than the 45 this job held while it built the command line alone: it now
     # installs a Qt as well, compiles Qt Bridge for Rust's C++ bridge (cxx-qt underneath)
-    # against it, and deploys that Qt into a bundle. The Windows
-    # job builds the same two programs and is given the same hour.
+    # against it, and deploys that Qt into a bundle. The Windows job builds the same two
+    # programs and is given the same hour.
     timeout-minutes: 60
     strategy:
       fail-fast: false
@@ -519,10 +524,11 @@ jobs:
           brew install opus pkg-config
           echo "PKG_CONFIG_PATH=$(brew --prefix)/lib/pkgconfig" >> "$GITHUB_ENV"
       - name: Install Qt 6.12.1 via aqt
-        # Qt's own binaries rather than anything the runner ships: Qt Bridge for Rust wants Qt
-        # 6.10 or newer with qtbase's private headers, which aqt installs, finds it through the
-        # qmake on PATH, and compiles its bridge against it; macdeployqt below copies it into
-        # the bundle. 6.12.1 is the version the CI test lanes run.
+        # Qt's own binaries rather than anything the runner ships. Qt Bridge for Rust wants Qt
+        # 6.10 or newer with qtbase's and qtdeclarative's private headers, and aqt installs both.
+        # Qt Bridge finds that Qt through its qmake and compiles its bridge against it;
+        # macdeployqt below copies it into the bundle. 6.12.1 is the version the CI test lanes
+        # run.
         #
         # Qt Bridge for Rust links Qt's frameworks as @rpath/... but records no rpath to resolve
         # them by (its link flags come from a dependency's build script, which reach no binary of
@@ -662,10 +668,10 @@ jobs:
       - run: rustup show
       - name: Install Qt 6.12.1 via aqt
         shell: pwsh
-        # Qt's own binaries rather than anything the runner ships: Qt Bridge for Rust wants Qt
-        # 6.10 or newer with qtbase's private headers, which aqt installs, finds it through the
-        # qmake on PATH, and compiles its bridge against it; windeployqt below bundles it. 6.12
-        # ships a win64_msvc2022_64 build, matching the runner's MSVC 2022. Windows reads no
+        # Qt's own binaries rather than anything the runner ships. Qt Bridge for Rust wants Qt
+        # 6.10 or newer with qtbase's and qtdeclarative's private headers, and aqt installs both.
+        # Qt Bridge finds that Qt through its qmake and compiles its bridge against it;
+        # windeployqt below bundles it. 6.12 ships a win64_msvc2022_64 build, matching the runner's MSVC 2022. Windows reads no
         # rpath, so Qt's DLLs are found through PATH — and that entry has to be a native path,
         # which is why this step is PowerShell rather than bash.
         #
@@ -676,6 +682,9 @@ jobs:
         # reads the new layout. The pin is a commit hash, so what runs here cannot change under
         # this workflow; it goes back to a PyPI version once a release carries the fix. The other
         # platforms' repositories kept their layout, so their lanes stay on the release.
+        #
+        # The same pin stands in ci.yml's Windows test lane: change the two together, or the
+        # release builds against an install the tests never ran on.
         run: |
           pipx install "git+https://github.com/miurahr/aqtinstall@4c759852b1108cc801d8e24979136b895b5155d4"
           aqt install-qt windows desktop 6.12.1 win64_msvc2022_64 -O "$HOME\Qt"
