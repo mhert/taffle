@@ -5,6 +5,7 @@ mod book;
 mod bridge;
 mod plan;
 mod rows;
+mod session;
 mod worker;
 
 use std::process::ExitCode;

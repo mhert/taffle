@@ -348,7 +348,7 @@ pub(crate) fn collision_refusal(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
     use std::path::PathBuf;
@@ -358,7 +358,7 @@ mod tests {
     use crate::plan::{capture, Panel};
 
     /// A queued book of `files`, stating the length `probed` says it plays.
-    fn book(files: &[&str], probed: Option<Duration>) -> Book {
+    pub(crate) fn book(files: &[&str], probed: Option<Duration>) -> Book {
         let panel = Panel {
             files: files.iter().map(PathBuf::from).collect(),
             ..Panel::default()
@@ -371,7 +371,7 @@ mod tests {
     }
 
     /// A queued book of one file, cut where `piece_starts` says.
-    fn cut_book(piece_starts: &[usize]) -> Book {
+    pub(crate) fn cut_book(piece_starts: &[usize]) -> Book {
         let mut book = book(&["a.m4b"], Some(Duration::from_secs(600)));
         book.plan.job.piece_starts = piece_starts.to_vec();
 

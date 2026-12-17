@@ -1,12 +1,14 @@
 //! The one bridge between QML and Rust: every `QObject` the chrome talks to.
 //!
-//! The chrome is one object. What a person is typing lives in [`plan::Panel`], what they have
-//! queued lives in [`Book`]s, and everything QML shows is read back off those through invokables
-//! that take a row number — rather than through a `QAbstractListModel`, because the queue is
-//! dozens of rows at most and a bumped `revision` is what makes the delegates re-read.
+//! The chrome is one object, and everything it decides is a [`Session`]'s: what a person is
+//! typing, what they have queued, and the batch that runs it. Every invokable here hands its
+//! arguments to the session and reads back what QML shows — through invokables that take a row
+//! number rather than through a `QAbstractListModel`, because the queue is dozens of rows at most
+//! and a bumped `revision` is what makes the delegates re-read.
 //!
-//! Nothing here converts, parses or schedules anything: reading what was typed is [`plan`]'s, and
-//! running a batch is [`worker`]'s. This file is where those two meet a window.
+//! Nothing here decides, converts, parses or schedules anything: deciding is the session's,
+//! reading what was typed is [`plan`]'s, and running a batch is [`worker`]'s. This file is where
+//! those meet a window.
 
 // The bridge macro generates FFI declarations the compiler calls unsafe; the exceptions are
 // scoped to the bridge module and each carries its SAFETY reasoning where it stands.
@@ -19,19 +21,13 @@
 
 use std::path::PathBuf;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
-use std::time::Duration;
 
 use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::QString;
-use taffle::duration::RATE;
 
-use crate::book::{
-    collision_refusal, drill_book, drill_path, finished, probed, stated_length, Book, BookState,
-    NO_LENGTH,
-};
+use crate::book::{Book, NO_LENGTH};
 use crate::rows::{counted, moved_index, row_of};
+use crate::session::{Batch, Session};
 use crate::{plan, worker};
 
 #[cxx_qt::bridge]
@@ -291,48 +287,28 @@ impl qobject::TaffleApp {
             .filter(|line| !line.is_empty())
             .map(PathBuf::from)
             .collect();
-        // Each file is asked how long it plays as it lands, so a row states the length of what is
-        // about to be converted before any of it has been.
-        let layouts = probed(&added);
-        {
-            let mut rust = self.as_mut().rust_mut();
-            rust.panel.files.extend(added);
-            rust.panel_layouts.extend(layouts);
-        }
+        self.as_mut().rust_mut().session.add_files(added);
         self.as_mut().refresh();
     }
 
     /// Takes the file at `index` out of the book being edited.
     pub fn remove_file(mut self: Pin<&mut Self>, index: i32) {
-        let Some(at) = row_of(index, self.rust().panel.files.len()) else {
+        let Some(at) = row_of(index, self.rust().session.panel().files.len()) else {
             return;
         };
-        {
-            let mut rust = self.as_mut().rust_mut();
-            rust.panel.files.remove(at);
-            // The lengths are index-aligned with the files, so the check above is the check for
-            // both and one leaves with the other.
-            rust.panel_layouts.remove(at);
-        }
+        self.as_mut().rust_mut().session.remove_file(at);
         self.as_mut().refresh();
     }
 
     /// Moves the file at `from` to `to`, and answers where the row at `current` sits afterwards.
     pub fn move_file(mut self: Pin<&mut Self>, from: i32, to: i32, current: i32) -> i32 {
-        let count = self.rust().panel.files.len();
+        let count = self.rust().session.panel().files.len();
         let (Some(from), Some(to)) = (row_of(from, count), row_of(to, count)) else {
             return current;
         };
-        if from == to {
+        let changes = self.as_mut().rust_mut().session.move_file(from, to);
+        if changes.files.is_empty() {
             return current;
-        }
-        {
-            let mut rust = self.as_mut().rust_mut();
-            let moved = rust.panel.files.remove(from);
-            rust.panel.files.insert(to, moved);
-            // Both rows were in range, so taking one out leaves the other one still in range.
-            let layout = rust.panel_layouts.remove(from);
-            rust.panel_layouts.insert(to, layout);
         }
         self.as_mut().refresh();
 
@@ -343,7 +319,7 @@ impl qobject::TaffleApp {
     pub fn file_at(&self, index: i32) -> QString {
         let named = usize::try_from(index)
             .ok()
-            .and_then(|at| self.rust().panel.files.get(at))
+            .and_then(|at| self.rust().session.panel().files.get(at))
             .map(|path| path.display().to_string())
             .unwrap_or_default();
 
@@ -351,236 +327,151 @@ impl qobject::TaffleApp {
     }
 
     /// Where the TAF goes.
-    pub fn set_output(mut self: Pin<&mut Self>, text: &QString) {
-        self.as_mut().rust_mut().panel.output_text = text.to_string();
-        self.as_mut().refresh();
+    pub fn set_output(self: Pin<&mut Self>, text: &QString) {
+        let text = text.to_string();
+        self.edit(|panel| panel.output_text = text);
     }
 
     /// The chapter marks that override whatever the inputs carry.
-    pub fn set_chapters(mut self: Pin<&mut Self>, text: &QString) {
-        self.as_mut().rust_mut().panel.chapters_text = text.to_string();
-        self.as_mut().refresh();
+    pub fn set_chapters(self: Pin<&mut Self>, text: &QString) {
+        let text = text.to_string();
+        self.edit(|panel| panel.chapters_text = text);
     }
 
     /// How much is dropped from the very start.
-    pub fn set_skip_leading(mut self: Pin<&mut Self>, text: &QString) {
-        self.as_mut().rust_mut().panel.skip_leading_text = text.to_string();
-        self.as_mut().refresh();
+    pub fn set_skip_leading(self: Pin<&mut Self>, text: &QString) {
+        let text = text.to_string();
+        self.edit(|panel| panel.skip_leading_text = text);
     }
 
     /// How much is dropped from the very end.
-    pub fn set_skip_trailing(mut self: Pin<&mut Self>, text: &QString) {
-        self.as_mut().rust_mut().panel.skip_trailing_text = text.to_string();
-        self.as_mut().refresh();
+    pub fn set_skip_trailing(self: Pin<&mut Self>, text: &QString) {
+        let text = text.to_string();
+        self.edit(|panel| panel.skip_trailing_text = text);
     }
 
     /// How many files the book is written as.
-    pub fn set_pieces(mut self: Pin<&mut Self>, text: &QString) {
-        self.as_mut().rust_mut().panel.pieces_text = text.to_string();
-        self.as_mut().refresh();
+    pub fn set_pieces(self: Pin<&mut Self>, text: &QString) {
+        let text = text.to_string();
+        self.edit(|panel| panel.pieces_text = text);
     }
 
     /// The chapters a piece ends after, separated by commas.
-    pub fn set_split_after(mut self: Pin<&mut Self>, text: &QString) {
-        self.as_mut().rust_mut().panel.split_after_text = text.to_string();
-        self.as_mut().refresh();
+    pub fn set_split_after(self: Pin<&mut Self>, text: &QString) {
+        let text = text.to_string();
+        self.edit(|panel| panel.split_after_text = text);
     }
 
     /// Whether the silence the first chapter begins with is dropped.
-    pub fn set_trim_leading(mut self: Pin<&mut Self>, on: bool) {
-        self.as_mut().rust_mut().panel.trim_leading = on;
-        self.as_mut().refresh();
+    pub fn set_trim_leading(self: Pin<&mut Self>, on: bool) {
+        self.edit(|panel| panel.trim_leading = on);
     }
 
     /// Whether the silence every chapter begins with is dropped.
-    pub fn set_trim_each_chapter(mut self: Pin<&mut Self>, on: bool) {
-        self.as_mut().rust_mut().panel.trim_each_chapter = on;
-        self.as_mut().refresh();
+    pub fn set_trim_each_chapter(self: Pin<&mut Self>, on: bool) {
+        self.edit(|panel| panel.trim_each_chapter = on);
     }
 
     /// How much silence goes in front of the first chapter.
-    pub fn set_add_pause_leading(mut self: Pin<&mut Self>, text: &QString) {
-        self.as_mut().rust_mut().panel.add_pause_leading_text = text.to_string();
-        self.as_mut().refresh();
+    pub fn set_add_pause_leading(self: Pin<&mut Self>, text: &QString) {
+        let text = text.to_string();
+        self.edit(|panel| panel.add_pause_leading_text = text);
     }
 
     /// How much silence goes in front of every chapter.
-    pub fn set_add_pause_each(mut self: Pin<&mut Self>, text: &QString) {
-        self.as_mut().rust_mut().panel.add_pause_each_text = text.to_string();
-        self.as_mut().refresh();
+    pub fn set_add_pause_each(self: Pin<&mut Self>, text: &QString) {
+        let text = text.to_string();
+        self.edit(|panel| panel.add_pause_each_text = text);
     }
 
     /// Whether the cover art an input carries is written beside the TAF.
-    pub fn set_extract_cover(mut self: Pin<&mut Self>, on: bool) {
-        self.as_mut().rust_mut().panel.extract_cover = on;
-        self.as_mut().refresh();
+    pub fn set_extract_cover(self: Pin<&mut Self>, on: bool) {
+        self.edit(|panel| panel.extract_cover = on);
     }
 
     /// What the output field holds.
     pub fn output_text(&self) -> QString {
-        QString::from(self.rust().panel.output_text.as_str())
+        QString::from(self.panel().output_text.as_str())
     }
 
     /// Where the TAF goes while nobody has typed an output.
     pub fn derived_output(&self) -> QString {
-        let derived = plan::derived_output(&self.rust().panel)
-            .map(|path| path.display().to_string())
-            .unwrap_or_default();
-
-        QString::from(derived.as_str())
+        QString::from(self.rust().session.status().derived_output.as_str())
     }
 
     /// What the chapter field holds.
     pub fn chapters_text(&self) -> QString {
-        QString::from(self.rust().panel.chapters_text.as_str())
+        QString::from(self.panel().chapters_text.as_str())
     }
 
     /// What the skip-leading field holds.
     pub fn skip_leading_text(&self) -> QString {
-        QString::from(self.rust().panel.skip_leading_text.as_str())
+        QString::from(self.panel().skip_leading_text.as_str())
     }
 
     /// What the skip-trailing field holds.
     pub fn skip_trailing_text(&self) -> QString {
-        QString::from(self.rust().panel.skip_trailing_text.as_str())
+        QString::from(self.panel().skip_trailing_text.as_str())
     }
 
     /// What the pieces field holds.
     pub fn pieces_text(&self) -> QString {
-        QString::from(self.rust().panel.pieces_text.as_str())
+        QString::from(self.panel().pieces_text.as_str())
     }
 
     /// What the split-after field holds.
     pub fn split_after_text(&self) -> QString {
-        QString::from(self.rust().panel.split_after_text.as_str())
+        QString::from(self.panel().split_after_text.as_str())
     }
 
     /// Whether the leading silence is dropped.
     pub fn trim_leading(&self) -> bool {
-        self.rust().panel.trim_leading
+        self.panel().trim_leading
     }
 
     /// Whether every chapter's leading silence is dropped.
     pub fn trim_each_chapter(&self) -> bool {
-        self.rust().panel.trim_each_chapter
+        self.panel().trim_each_chapter
     }
 
     /// What the leading-pause field holds.
     pub fn add_pause_leading_text(&self) -> QString {
-        QString::from(self.rust().panel.add_pause_leading_text.as_str())
+        QString::from(self.panel().add_pause_leading_text.as_str())
     }
 
     /// What the every-chapter-pause field holds.
     pub fn add_pause_each_text(&self) -> QString {
-        QString::from(self.rust().panel.add_pause_each_text.as_str())
+        QString::from(self.panel().add_pause_each_text.as_str())
     }
 
     /// Whether the cover is written beside the TAF.
     pub fn extract_cover(&self) -> bool {
-        self.rust().panel.extract_cover
+        self.panel().extract_cover
     }
 
     /// Queues the book being edited and leaves a fresh panel behind.
     pub fn add_to_batch(mut self: Pin<&mut Self>) -> bool {
-        let plan = match plan::capture(&self.rust().panel, &self.rust().panel_layouts) {
-            Ok(plan) => plan,
-            Err(error) => {
-                self.as_mut().refuse(&error.to_string());
-                return false;
-            }
-        };
-
-        // The book joining the queue is held against every book already in it, while there is
-        // still nothing on the disk to undo.
-        let refused = {
-            let rust = self.rust();
-            let mut plans = rust.plans(&rust.waiting());
-            plans.push(&plan);
-            let jobs: Vec<taffle::ConvertJob> = plans.iter().map(|plan| plan.job.clone()).collect();
-
-            taffle::refuse_collisions(&jobs)
-                .err()
-                .map(|error| collision_refusal(&plans, &error))
-        };
-        if let Some(why) = refused {
-            self.as_mut().refuse(&why);
-            return false;
-        }
-
-        let probed = stated_length(&self.rust().panel_layouts);
-        {
-            let mut rust = self.as_mut().rust_mut();
-            rust.books.push(Book {
-                plan,
-                probed,
-                state: BookState::Ready,
-            });
-            // What is left behind is a panel at its own defaults, the cover switch included —
-            // adding a book starts the next one rather than leaving the last one's settings on.
-            rust.panel = plan::Panel::default();
-            rust.panel_layouts.clear();
-        }
+        let (_, queued) = self.as_mut().rust_mut().session.add_to_batch();
         self.as_mut().refresh();
 
-        true
+        queued
     }
 
     /// Moves the queued book at `index` back into the editing area.
     pub fn reopen_row(mut self: Pin<&mut Self>, index: i32) {
-        // A running batch names its books by where they sit in the queue, so nothing moves in it
-        // while one runs.
-        if *self.as_ref().converting() {
-            return;
-        }
-        let Some(at) = row_of(index, self.rust().books.len()) else {
+        let Some(at) = row_of(index, self.rust().session.books().len()) else {
             return;
         };
-        // A book that has run is a result to read and not a book to edit; only one still waiting
-        // comes back.
-        if !matches!(
-            self.rust().books.get(at).map(|book| &book.state),
-            Some(BookState::Ready)
-        ) {
-            return;
-        }
-
-        // The book already in the editing area is not thrown away to make room for the one coming
-        // back: it is queued exactly as pressing Add would queue it, which is the same capture
-        // Convert makes of it. A book that cannot be queued — a typed time that is no time, an
-        // output another book already writes — keeps the editing area and the panel says why,
-        // because a click that silently destroyed what somebody had typed would be the one
-        // mistake here with no way back. Adding puts it at the end of the queue, so the row being
-        // reopened is still the row that was clicked.
-        if !self.rust().panel.files.is_empty() && !self.as_mut().add_to_batch() {
-            return;
-        }
-
-        // The row leaves the queue with its panel: a book being edited again is being edited, not
-        // queued twice — and a second row for it would collide with the first over the one file
-        // both of them write. What comes back is what was typed, down to `12:34` rather than the
-        // frames it was read as.
-        let panel = self.as_mut().rust_mut().books.remove(at).plan.panel;
-        // Only the sum of the files' lengths was kept with the book, and it is the per-file
-        // lengths a panel needs, so they are read off the files again.
-        let layouts = probed(&panel.files);
-        {
-            let mut rust = self.as_mut().rust_mut();
-            rust.panel = panel;
-            rust.panel_layouts = layouts;
-        }
+        self.as_mut().rust_mut().session.reopen_row(at);
         self.as_mut().refresh();
     }
 
     /// Takes the queued book at `index` out of the queue.
     pub fn remove_row(mut self: Pin<&mut Self>, index: i32) {
-        // See `reopen_row`: the queue does not move under a running batch.
-        if *self.as_ref().converting() {
-            return;
-        }
-        let Some(at) = row_of(index, self.rust().books.len()) else {
+        let Some(at) = row_of(index, self.rust().session.books().len()) else {
             return;
         };
-        self.as_mut().rust_mut().books.remove(at);
+        self.as_mut().rust_mut().session.remove_row(at);
         self.as_mut().refresh();
     }
 
@@ -618,50 +509,12 @@ impl qobject::TaffleApp {
 
     /// Converts every book that is waiting, the one being edited included.
     pub fn convert(mut self: Pin<&mut Self>) -> bool {
-        // A second batch would take the queue over from the one already running, and the run
-        // that is on is stopped rather than joined.
-        if *self.as_ref().converting() {
+        let (_, batch) = self.as_mut().rust_mut().session.convert();
+        self.as_mut().refresh();
+        let Some(Batch { jobs, cancel }) = batch else {
             return false;
-        }
-        // The book being edited converts with the rest, captured exactly as adding it would
-        // capture it: the flow that converts one book never has to press Add.
-        if !self.rust().panel.files.is_empty() && !self.as_mut().add_to_batch() {
-            return false;
-        }
-
-        let batch = self.rust().waiting();
-        if batch.is_empty() {
-            // A queue whose books have all run is a window where Convert is still there to press,
-            // and pressing it has to answer something: a batch of nothing started is a refusal
-            // like any other, not a button that does nothing at all.
-            self.as_mut()
-                .refuse("there is nothing to convert: no book in the queue is waiting");
-            return false;
-        }
-        let (jobs, refused) = {
-            let rust = self.rust();
-            let plans = rust.plans(&batch);
-            let jobs: Vec<taffle::ConvertJob> = plans.iter().map(|plan| plan.job.clone()).collect();
-            // Every book was held against the queue as it stood when it was added; this is the
-            // whole set as it will actually run, held against itself once more.
-            let refused = taffle::refuse_collisions(&jobs)
-                .err()
-                .map(|error| collision_refusal(&plans, &error));
-
-            (jobs, refused)
         };
-        if let Some(why) = refused {
-            self.as_mut().refuse(&why);
-            return false;
-        }
 
-        let cancel = {
-            let mut rust = self.as_mut().rust_mut();
-            rust.batch = batch;
-            // A run begins with the flag down, whatever the run before it left it as.
-            rust.cancel.store(false, Ordering::SeqCst);
-            Arc::clone(&rust.cancel)
-        };
         let qt = self.as_ref().qt_thread();
         // The batch runs off the GUI thread and hands every word about itself to the Qt thread's
         // own queue, which is what puts it back on the thread the rows are drawn on.
@@ -677,222 +530,77 @@ impl qobject::TaffleApp {
                 },
             );
         });
-        self.as_mut().set_converting(true);
-        self.as_mut().refresh();
 
         true
     }
 
     /// Stops the running batch.
     pub fn cancel(self: Pin<&mut Self>) {
-        // Nothing is said here about what the rows are doing: the batch reports every book it was
-        // started with, stopped ones included, and each row hears about itself then.
-        self.rust().cancel.store(true, Ordering::SeqCst);
+        self.rust().session.cancel();
     }
 
     /// Empties the queue and the book being edited.
     pub fn clear_all(mut self: Pin<&mut Self>) {
-        // See `reopen_row`: the queue does not move under a running batch.
-        if *self.as_ref().converting() {
-            return;
-        }
-        {
-            let mut rust = self.as_mut().rust_mut();
-            rust.books.clear();
-            rust.panel = plan::Panel::default();
-            rust.panel_layouts.clear();
-        }
+        self.as_mut().rust_mut().session.clear();
         self.as_mut().refresh();
     }
 
-    /// Puts a made-up batch of books through made-up conversions.
-    ///
-    /// The self-test boots the whole window and leaves on the first frame it draws, and an empty
-    /// window draws none of what a batch draws: no row, no bar, no line saying what a book came
-    /// to. So the drill queues one book for every way a batch can leave one — converted, failed,
-    /// stopped — and hands a whole batch's worth of words to the very [`Self::apply`] a running
-    /// batch reports through. The frame that is drawn is a frame of a batch that has just
-    /// finished: three rows, each saying what became of its book in the colour that goes with it,
-    /// and the next book already being filled in underneath.
-    ///
-    /// Nothing is converted, read or written: the paths name files that are not there, and what
-    /// the conversions came to is fabricated.
+    /// Puts a made-up batch of books through made-up conversions — see [`Session::smoke_drill`].
     pub fn smoke_drill(mut self: Pin<&mut Self>) {
-        /// What the drill's books are named after: one of them per state a book that has run can
-        /// be left in, each named after the state it is driven to.
-        const STEM: &str = "taffle-smoke-drill";
-        /// How long the fabricated conversion says it wrote: a second past the minute every drill
-        /// book states it plays, which is what a conversion that adds a pause writes.
-        const WRITTEN: Duration = Duration::from_secs(61);
-
         // Only ever the self-test's. The drill sits on the object the shipped window holds, which
         // is the only place QML could reach it from, and a window that ran it would be showing
         // books nobody queued.
         if !*self.as_ref().smoke_mode() {
             return;
         }
-
-        let converted = format!("{STEM}-converted");
-        let failed = format!("{STEM}-failed");
-        let queued = [
-            drill_book(&converted),
-            drill_book(&failed),
-            drill_book(&format!("{STEM}-stopped")),
-        ];
-        {
-            let mut rust = self.as_mut().rust_mut();
-            let first = rust.books.len();
-            rust.books.extend(queued);
-            // The jobs of this batch are the books just queued, in the order they were queued,
-            // wherever they landed.
-            rust.batch = (first..rust.books.len()).collect();
-        }
-        // A run is on from where it is started until it says it is done, so the drill's is too:
-        // what turns it off again is `BatchDone` going through `apply`, the way a real one's does.
-        self.as_mut().set_converting(true);
-
-        let second = |seconds: u64| seconds * u64::from(RATE);
-        for event in [
-            worker::Event::Started { index: 0 },
-            // A quarter of the book, then half of it, then three quarters: every step leaves the
-            // bar somewhere a bar can be read.
-            worker::Event::Progress {
-                index: 0,
-                samples_done: second(15),
-            },
-            worker::Event::Progress {
-                index: 0,
-                samples_done: second(30),
-            },
-            worker::Event::Progress {
-                index: 0,
-                samples_done: second(45),
-            },
-            worker::Event::Finished {
-                index: 0,
-                result: Ok(vec![taffle::JobOutcome {
-                    taf_path: drill_path(&converted, "taf"),
-                    cover_path: None,
-                    cover_error: None,
-                    report: taffle::ConversionReport {
-                        chapters: vec![],
-                        duration: WRITTEN,
-                        cover: None,
-                        audio_id: taffle::AudioId::new(1),
-                    },
-                }]),
-            },
-            worker::Event::Started { index: 1 },
-            worker::Event::Finished {
-                index: 1,
-                // The layer a conversion gives up at and what was said under it, joined the way
-                // the batch joins a chain. The input really is not there, so this is where a run
-                // of this job would give up; the words under it are made up, because asking the
-                // filesystem for the real ones is the reading the drill does not do. A job that
-                // gives up there has not written a thing, so there is nothing removed to report.
-                result: Err(worker::BookFailure::Failed {
-                    chain: format!(
-                        "cannot open input {}: the file is not there",
-                        drill_path(&failed, "m4b").display()
-                    ),
-                    removed: false,
-                }),
-            },
-            // The last book is reported without ever starting, which is what a batch somebody
-            // stopped here would say about the one still waiting — and one that never started
-            // wrote nothing there was to take away again.
-            worker::Event::Finished {
-                index: 2,
-                result: Err(worker::BookFailure::Cancelled { removed: false }),
-            },
-            worker::Event::BatchDone,
-        ] {
-            self.as_mut().apply(event);
-        }
-
-        // The editing area is drawn as well, holding the book that is filled in next — which is
-        // what stands in it once a batch is over. The file goes in behind `add_files`, which would
-        // read a length off a file that is not there.
-        {
-            let mut rust = self.as_mut().rust_mut();
-            rust.panel
-                .files
-                .push(drill_path(&format!("{STEM}-next"), "m4b"));
-            // The lengths are index-aligned with the files, and nothing was probed.
-            rust.panel_layouts.push(None);
-        }
+        self.as_mut().rust_mut().session.smoke_drill();
         self.as_mut().refresh();
     }
 
     /// Adopts one word from the running batch onto the GUI thread, where it was queued by
     /// [`Threading`] — never exposed to QML.
     fn apply(mut self: Pin<&mut Self>, event: worker::Event) {
-        // The last word of a batch is about the run rather than about a row, and the property
-        // that says a run is on is Qt's.
-        if matches!(event, worker::Event::BatchDone) {
-            self.as_mut().set_converting(false);
-        }
-        self.as_mut().rust_mut().adopt(event);
+        self.as_mut().rust_mut().session.adopt(event);
+        self.as_mut().refresh();
+    }
+
+    /// Changes one field or switch of the panel the way `edit` says.
+    fn edit(mut self: Pin<&mut Self>, edit: impl FnOnce(&mut plan::Panel)) {
+        self.as_mut().rust_mut().session.edit(edit);
         self.as_mut().refresh();
     }
 
     /// Recomputes everything QML reads off the panel and the queue, and bumps the revision the
     /// delegates re-read on.
     fn refresh(mut self: Pin<&mut Self>) {
-        let (files, books, error, warning, preview) = {
-            let rust = self.rust();
-            let (error, warning, preview) = match plan::capture(&rust.panel, &rust.panel_layouts) {
-                // A panel nobody has put a file in yet is not a mistake, it is a panel being
-                // filled in — so nothing is said about it here. Having nothing to convert is the
-                // answer where a book is added, and that is where it is said.
-                Err(plan::CaptureError::NoFiles) => Default::default(),
-                Err(error) => (error.to_string(), String::new(), String::new()),
-                Ok(plan) => (
-                    String::new(),
-                    // A box counts the chapters of a file, so a book cut into pieces is counted
-                    // piece by piece.
-                    plan.pieces
-                        .as_ref()
-                        .map_or_else(
-                            || plan::chapter_warning(&plan.job.options.chapter_mode),
-                            plan::piece_warning,
-                        )
-                        .unwrap_or_default(),
-                    plan.pieces
-                        .as_ref()
-                        .map(plan::pieces_preview)
-                        .unwrap_or_default(),
-                ),
-            };
+        let (files, books, converting, status) = {
+            let session = &self.rust().session;
 
             (
-                counted(rust.panel.files.len()),
-                counted(rust.books.len()),
-                error,
-                warning,
-                preview,
+                counted(session.panel().files.len()),
+                counted(session.books().len()),
+                session.converting(),
+                session.status(),
             )
         };
         self.as_mut().set_file_count(files);
         self.as_mut().set_book_count(books);
-        self.as_mut().set_panel_error(QString::from(error.as_str()));
+        self.as_mut().set_converting(converting);
         self.as_mut()
-            .set_chapter_warning(QString::from(warning.as_str()));
+            .set_panel_error(QString::from(status.error.as_str()));
         self.as_mut()
-            .set_pieces_preview(QString::from(preview.as_str()));
+            .set_chapter_warning(QString::from(status.chapter_warning.as_str()));
+        self.as_mut()
+            .set_pieces_preview(QString::from(status.pieces_preview.as_str()));
         // What a delegate reads the revision for is that it is not what it was, so a bump that
         // wrapped is still a bump — and it is one number rather than an arithmetic overflow.
         let bumped = self.as_ref().revision().wrapping_add(1);
         self.as_mut().set_revision(bumped);
     }
 
-    /// Says `why` about the panel, over what the panel says about itself.
-    ///
-    /// Refreshing first and putting the refusal on top is what makes it stand: it is the answer
-    /// until the panel changes, and the next thing typed recomputes what the panel says.
-    fn refuse(mut self: Pin<&mut Self>, why: &str) {
-        self.as_mut().refresh();
-        self.as_mut().set_panel_error(QString::from(why));
+    /// The panel as it is typed.
+    fn panel(&self) -> &plan::Panel {
+        self.rust().session.panel()
     }
 
     /// What `say` says about the book at `index`, and nothing at all where there is no such book:
@@ -905,12 +613,15 @@ impl qobject::TaffleApp {
 
     /// The book at `index`, where there is one.
     fn book(&self, index: i32) -> Option<&Book> {
-        self.rust().books.get(usize::try_from(index).ok()?)
+        self.rust()
+            .session
+            .books()
+            .get(usize::try_from(index).ok()?)
     }
 }
 
-/// The state behind [`qobject::TaffleApp`]: the book being edited, the queue it joins, and the
-/// batch that runs it.
+/// The state behind [`qobject::TaffleApp`]: the properties QML binds to, and the session every one
+/// of them is read off.
 pub struct TaffleAppRust {
     /// Bumped whenever anything a delegate reads may have changed; QML re-reads on the bump.
     revision: i32,
@@ -927,20 +638,8 @@ pub struct TaffleAppRust {
     /// How long each piece of the book being edited is stated to play, or nothing where it is one
     /// file.
     pieces_preview: QString,
-    /// The book being edited, as it is typed.
-    panel: plan::Panel,
-    /// What each panel file states about itself, index-aligned. A file that states nothing is
-    /// None, and the book shows no length (a stripe, not a percent) and can be cut into no pieces.
-    panel_layouts: Vec<Option<taffle::Layout>>,
-    /// The queue, in the order it was added to.
-    books: Vec<Book>,
-    /// Which book each job of the running batch belongs to, by its place in the queue: a batch is
-    /// the books that were waiting when Convert was pressed, and the rows that already ran stay
-    /// where they are — so a job's number is not a row's. Only ever meaningful while `converting`,
-    /// because Convert rewrites it before the batch it describes can say a word.
-    batch: Vec<usize>,
-    /// Raised to stop the running batch; lowered again where the next one starts.
-    cancel: Arc<AtomicBool>,
+    /// The book being edited, the queue it joins and the batch that runs it.
+    session: Session,
     /// True when the process was started with `--smoke`: the window reads it and runs the drill.
     smoke_mode: bool,
 }
@@ -955,351 +654,10 @@ impl Default for TaffleAppRust {
             panel_error: QString::default(),
             chapter_warning: QString::default(),
             pieces_preview: QString::default(),
-            panel: plan::Panel::default(),
-            panel_layouts: Vec::new(),
-            books: Vec::new(),
-            batch: Vec::new(),
-            cancel: Arc::new(AtomicBool::new(false)),
+            session: Session::default(),
             // QML instantiates this object, so a constructor argument cannot carry the flag;
             // it arrives through the process-wide parsed CLI instead.
             smoke_mode: crate::cli().smoke,
         }
-    }
-}
-
-impl TaffleAppRust {
-    /// Where one word from the running batch leaves the queue.
-    ///
-    /// Which row a job is about is looked up rather than assumed — see [`TaffleAppRust::batch`] —
-    /// and a job number that names no row is a batch nobody is showing any more, which is nothing
-    /// to do rather than something to report.
-    fn adopt(&mut self, event: worker::Event) {
-        let job = match &event {
-            worker::Event::Started { index }
-            | worker::Event::Progress { index, .. }
-            | worker::Event::Finished { index, .. } => *index,
-            // The run's own last word, which is the caller's: see `qobject::TaffleApp::apply`.
-            worker::Event::BatchDone => return,
-        };
-        // What a finished job is held against is the plan of its own book, so the row is looked
-        // up before the word is read.
-        let Some(book) = self.batch.get(job).and_then(|at| self.books.get_mut(*at)) else {
-            return;
-        };
-
-        book.state = match event {
-            worker::Event::Progress { samples_done, .. } => BookState::Converting { samples_done },
-            worker::Event::Finished { result, .. } => finished(result, book.pieces()),
-            _ => BookState::Converting { samples_done: 0 },
-        };
-    }
-
-    /// Where the books that are still waiting sit in the queue, in the order they will run.
-    fn waiting(&self) -> Vec<usize> {
-        self.books
-            .iter()
-            .enumerate()
-            .filter(|(_, book)| matches!(book.state, BookState::Ready))
-            .map(|(at, _)| at)
-            .collect()
-    }
-
-    /// The plans of the books at `rows`, in the order the rows are named.
-    fn plans(&self, rows: &[usize]) -> Vec<&plan::BookPlan> {
-        rows.iter()
-            .filter_map(|at| self.books.get(*at))
-            .map(|book| &book.plan)
-            .collect()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-
-    use std::path::PathBuf;
-    use std::time::Duration;
-
-    use super::TaffleAppRust;
-    use crate::book::{Book, BookState};
-    use crate::plan::{capture, Panel};
-    use crate::worker::{BookFailure, Event};
-
-    /// A queued book of `files`, stating the length `probed` says it plays.
-    fn book(files: &[&str], probed: Option<Duration>) -> Book {
-        let panel = Panel {
-            files: files.iter().map(PathBuf::from).collect(),
-            ..Panel::default()
-        };
-        Book {
-            plan: capture(&panel, &[]).expect("a plan"),
-            probed,
-            state: BookState::Ready,
-        }
-    }
-
-    /// The queue `books`, with `batch` naming the row each job of the running batch belongs to.
-    fn app(books: Vec<Book>, batch: Vec<usize>) -> TaffleAppRust {
-        TaffleAppRust {
-            books,
-            batch,
-            ..TaffleAppRust::default()
-        }
-    }
-
-    /// The book at `at` in the queue.
-    fn row(app: &TaffleAppRust, at: usize) -> &Book {
-        app.books.get(at).expect("a row")
-    }
-
-    /// What a conversion came to: `chapters` marks over `duration` of audio, and no cover.
-    fn outcome(chapters: usize, duration: Duration) -> taffle::JobOutcome {
-        taffle::JobOutcome {
-            taf_path: PathBuf::from("out/book.taf"),
-            cover_path: None,
-            cover_error: None,
-            report: taffle::ConversionReport {
-                chapters: (0..chapters)
-                    .map(|at| taffle::ChapterOut {
-                        page: taffle::BlockIndex::new(u32::try_from(at).expect("a block index")),
-                        start: Duration::ZERO,
-                        title: None,
-                    })
-                    .collect(),
-                duration,
-                cover: None,
-                audio_id: taffle::AudioId::new(1),
-            },
-        }
-    }
-
-    /// A queued book of one file, cut where `piece_starts` says.
-    fn cut_book(piece_starts: &[usize]) -> Book {
-        let mut book = book(&["a.m4b"], Some(Duration::from_secs(600)));
-        book.plan.job.piece_starts = piece_starts.to_vec();
-
-        book
-    }
-
-    #[test]
-    fn what_the_batch_says_lands_on_the_row_the_job_belongs_to() {
-        let mut converted = book(&["a.mp3"], None);
-        converted.state = BookState::Done {
-            result_line: "wrote a.taf (0:30, 1 chapter)".to_owned(),
-            note: String::new(),
-        };
-        // A book that has already converted stays in the queue, so the one job of this batch is
-        // the second row — which is the whole reason a job's index is looked up and not used.
-        let mut app = app(vec![converted, book(&["b.mp3"], None)], vec![1]);
-
-        app.adopt(Event::Started { index: 0 });
-        assert!(matches!(
-            row(&app, 1).state,
-            BookState::Converting { samples_done: 0 }
-        ));
-        assert_eq!(row(&app, 1).state.name(), "converting");
-
-        app.adopt(Event::Progress {
-            index: 0,
-            samples_done: 96_000,
-        });
-        assert!(matches!(
-            row(&app, 1).state,
-            BookState::Converting {
-                samples_done: 96_000
-            }
-        ));
-        // The row that already converted is nobody's job, and says what it always said.
-        assert_eq!(row(&app, 0).result(), "wrote a.taf (0:30, 1 chapter)");
-    }
-
-    #[test]
-    fn a_book_that_converted_says_what_the_command_line_says_about_it() {
-        let mut app = app(vec![book(&["a.mp3"], None)], vec![0]);
-        app.adopt(Event::Finished {
-            index: 0,
-            result: Ok(vec![outcome(16, Duration::from_secs(3852))]),
-        });
-        assert_eq!(row(&app, 0).state.name(), "done");
-        assert_eq!(
-            row(&app, 0).result(),
-            "wrote out/book.taf (1:04:12, 16 chapters)"
-        );
-    }
-
-    #[test]
-    fn the_cover_beside_the_book_is_a_line_of_its_own() {
-        let mut written = outcome(1, Duration::from_secs(30));
-        written.cover_path = Some(PathBuf::from("out/book.png"));
-        let mut with_cover = app(vec![book(&["a.mp3"], None)], vec![0]);
-        with_cover.adopt(Event::Finished {
-            index: 0,
-            result: Ok(vec![written]),
-        });
-        assert_eq!(
-            row(&with_cover, 0).result(),
-            "wrote out/book.taf (0:30, 1 chapter)\nwrote out/book.png"
-        );
-
-        // A book that converted says so, and has nothing to say about a cover it wrote no note
-        // about.
-        assert_eq!(row(&with_cover, 0).note(), "");
-    }
-
-    #[test]
-    fn a_cover_that_could_not_be_written_is_a_note_and_not_the_result() {
-        let mut refused = outcome(1, Duration::from_secs(30));
-        refused.cover_error = Some("the picture is a WEBP, which nothing here writes".to_owned());
-        let mut without_cover = app(vec![book(&["a.mp3"], None)], vec![0]);
-        without_cover.adopt(Event::Finished {
-            index: 0,
-            result: Ok(vec![refused]),
-        });
-        // A cover that could not be written is a note beside a book that converted, never a
-        // failure of it — so it is kept out of the result the row colours by state, which for a
-        // book that converted is green.
-        assert_eq!(row(&without_cover, 0).state.name(), "done");
-        assert_eq!(
-            row(&without_cover, 0).result(),
-            "wrote out/book.taf (0:30, 1 chapter)"
-        );
-        assert_eq!(
-            row(&without_cover, 0).note(),
-            "no cover was written: the picture is a WEBP, which nothing here writes"
-        );
-    }
-
-    #[test]
-    fn a_book_that_failed_says_why_and_that_nothing_half_written_was_left_behind() {
-        let mut app = app(vec![book(&["a.mp3"], None)], vec![0]);
-        app.adopt(Event::Finished {
-            index: 0,
-            result: Err(BookFailure::Failed {
-                chain: "the encoder gave up half way".to_owned(),
-                removed: true,
-            }),
-        });
-        assert_eq!(row(&app, 0).state.name(), "failed");
-        assert_eq!(
-            row(&app, 0).result(),
-            "the encoder gave up half way; the unfinished file was removed"
-        );
-    }
-
-    #[test]
-    fn a_book_that_never_wrote_a_file_says_only_why() {
-        let mut app = app(vec![book(&["a.mp3"], None)], vec![0]);
-        app.adopt(Event::Finished {
-            index: 0,
-            result: Err(BookFailure::Failed {
-                chain: "cannot open input a.mp3: no such file or directory".to_owned(),
-                removed: false,
-            }),
-        });
-        // The commonest failure of all gives up before the output exists, and a row that said the
-        // unfinished file was removed would be stating something that did not happen.
-        assert_eq!(
-            row(&app, 0).result(),
-            "cannot open input a.mp3: no such file or directory"
-        );
-    }
-
-    #[test]
-    fn a_book_that_was_stopped_is_cancelled_rather_than_failed() {
-        let mut stopped_early = app(vec![book(&["a.mp3"], None)], vec![0]);
-        stopped_early.adopt(Event::Finished {
-            index: 0,
-            result: Err(BookFailure::Cancelled { removed: false }),
-        });
-        assert_eq!(row(&stopped_early, 0).state.name(), "cancelled");
-        // A book the batch never started wrote nothing, and says nothing about a file.
-        assert_eq!(
-            row(&stopped_early, 0).result(),
-            "the conversion was stopped"
-        );
-
-        let mut stopped_writing = app(vec![book(&["a.mp3"], None)], vec![0]);
-        stopped_writing.adopt(Event::Finished {
-            index: 0,
-            result: Err(BookFailure::Cancelled { removed: true }),
-        });
-        assert_eq!(
-            row(&stopped_writing, 0).result(),
-            "the conversion was stopped; the unfinished file was removed"
-        );
-    }
-
-    #[test]
-    fn a_word_about_a_job_this_batch_does_not_hold_changes_nothing() {
-        let mut app = app(vec![book(&["a.mp3"], None)], vec![0]);
-        app.adopt(Event::Started { index: 7 });
-        // The last word of a batch is about the run and not about a row, and the property that
-        // says a run is on is Qt's.
-        app.adopt(Event::BatchDone);
-        assert_eq!(row(&app, 0).state.name(), "ready");
-        assert_eq!(row(&app, 0).result(), "");
-    }
-
-    #[test]
-    fn a_book_written_as_pieces_says_every_file_it_wrote() {
-        let mut app = app(vec![cut_book(&[1])], vec![0]);
-        let second = taffle::JobOutcome {
-            taf_path: PathBuf::from("out/book-2.taf"),
-            ..outcome(2, Duration::from_secs(30))
-        };
-
-        app.adopt(Event::Finished {
-            index: 0,
-            result: Ok(vec![outcome(1, Duration::from_secs(60)), second]),
-        });
-
-        assert_eq!(
-            row(&app, 0).result(),
-            "wrote out/book.taf (1:00, 1 chapter)\nwrote out/book-2.taf (0:30, 2 chapters)"
-        );
-        assert_eq!(row(&app, 0).note(), "");
-    }
-
-    #[test]
-    fn fewer_pieces_than_planned_is_a_note_on_a_book_that_converted() {
-        let mut app = app(vec![cut_book(&[1, 2])], vec![0]);
-
-        app.adopt(Event::Finished {
-            index: 0,
-            result: Ok(vec![
-                outcome(1, Duration::from_secs(60)),
-                outcome(1, Duration::from_secs(60)),
-            ]),
-        });
-
-        assert_eq!(row(&app, 0).state.name(), "done");
-        assert_eq!(
-            row(&app, 0).note(),
-            "only 2 of the 3 pieces planned were written: a chapter that was to begin one never began"
-        );
-    }
-
-    #[test]
-    fn a_book_of_pieces_that_failed_says_its_files_are_gone() {
-        let mut app = app(vec![cut_book(&[1]), cut_book(&[])], vec![0, 1]);
-        let failed = |index| Event::Finished {
-            index,
-            result: Err(BookFailure::Failed {
-                chain: "boom".to_owned(),
-                removed: true,
-            }),
-        };
-
-        app.adopt(failed(0));
-        app.adopt(failed(1));
-
-        assert_eq!(
-            row(&app, 0).result(),
-            "boom; the files it had written were removed"
-        );
-        assert_eq!(
-            row(&app, 1).result(),
-            "boom; the unfinished file was removed"
-        );
     }
 }
