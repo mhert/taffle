@@ -63,9 +63,17 @@ ApplicationWindow {
     // own, which are posted before anything asks for a frame and so run first — but that is an
     // order the run relies on, not one it can see. So the run says whether that frame drew them:
     // the drill's three books in the queue and the one file in the book being edited, or a failed
-    // run where either list is not what the drill left it.
-    onAfterAnimating: if (window.smokeMode)
-        Qt.exit(queue.count === 3 && fileList.count === 1 ? 0 : 1)
+    // run where either list is not what the drill left it. A failed run says what the frame held,
+    // since an exit code alone cannot tell a list that never filled from one that filled wrong.
+    onAfterAnimating: {
+        if (!window.smokeMode)
+            return
+        const drawn = queue.count === 3 && fileList.count === 1
+        if (!drawn)
+            console.error("smoke: the first frame drew " + queue.count + " queued books and "
+                          + fileList.count + " files, where the drill leaves 3 and 1")
+        Qt.exit(drawn ? 0 : 1)
+    }
 
     // What a file dialog and a drop hand over is a URL, and every call into App takes a plain
     // filesystem path; QML has no call of its own that turns the one into the other. This is the
