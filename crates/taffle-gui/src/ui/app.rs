@@ -490,6 +490,15 @@ impl App {
     /// Each list is handed its rows through its own thread handle rather than told of them here —
     /// see [`super::models`] for why. The handle runs them on its next turn of the event loop, in
     /// the order they were handed over, which is the order the session changed in.
+    ///
+    /// Asking a list for its handle borrows it, and borrowing a list that is mid-change aborts the
+    /// process. None ever is by the time this runs: a list is only written inside the closure its
+    /// handle runs, on a turn of its own, and nothing a list's change sets off in the window calls
+    /// back into App — the views redraw rows, the queue scrolls to its end in a smoke run, and the
+    /// Remove button re-reads the current row, none of which is a slot. What reaches this is a
+    /// slot a person's click or keystroke called, or a word from the batch on its own turn, and
+    /// neither can arrive while a list is being written. A handler that called App from a list's
+    /// change signal would undo this, and is what to look for here first.
     fn sync(&mut self, changes: Changes) {
         let Changes {
             files,
