@@ -50,4 +50,10 @@ assets = [
     ["target/release/taffle-gui", "usr/bin/taffle-gui", "755"],
     ["../../packaging/linux/taffle-gui.desktop", "usr/share/applications/taffle-gui.desktop", "644"],
     ["../../packaging/linux/taffle.svg", "usr/share/icons/hicolor/scalable/apps/taffle.svg", "644"],
+    # The binary links Qt Bridge for Rust statically, under the LGPL-3.0: the notice says which
+    # parts that covers, where their source is and how to relink, and the two texts are the
+    # licence it names. They sit beside the copyright file license-file writes, which stays MIT's.
+    ["../../packaging/licenses/THIRD-PARTY-NOTICES.txt", "usr/share/doc/taffle-gui/THIRD-PARTY-NOTICES.txt", "644"],
+    ["../../packaging/licenses/LGPL-3.0.txt", "usr/share/doc/taffle-gui/LGPL-3.0.txt", "644"],
+    ["../../packaging/licenses/GPL-3.0.txt", "usr/share/doc/taffle-gui/GPL-3.0.txt", "644"],
 ]

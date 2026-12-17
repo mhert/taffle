@@ -426,6 +426,12 @@ jobs:
           cp target/release/taffle-gui AppDir/usr/bin/taffle-gui
           cp packaging/linux/taffle-gui.desktop AppDir/usr/share/applications/
           cp packaging/linux/taffle.svg AppDir/usr/share/icons/hicolor/scalable/apps/
+          # The window links Qt Bridge for Rust statically and carries Qt's libraries, both under
+          # the LGPL-3.0: the notice and the two licence texts ride inside the AppImage where the
+          # deb puts them, since one file has nowhere beside it to put them.
+          mkdir -p AppDir/usr/share/doc/taffle-gui
+          cp packaging/licenses/THIRD-PARTY-NOTICES.txt packaging/licenses/LGPL-3.0.txt \
+            packaging/licenses/GPL-3.0.txt AppDir/usr/share/doc/taffle-gui/
       - name: linuxdeploy bundles Qt and every linked library, then packs the AppImage
         env:
           # The chrome's QML is compiled into the executable as resources, so the plugin's
@@ -615,6 +621,10 @@ jobs:
           cp target/release/taffle-gui "$app/Contents/MacOS/taffle-gui"
           cp packaging/linux/taffle.icns "$app/Contents/Resources/taffle.icns"
           cp LICENSE README.md stage-gui/
+          # Beside the license and the readme, where someone unpacking the tarball sees them: the
+          # window links Qt Bridge for Rust statically and the bundle carries Qt, both LGPL-3.0.
+          cp packaging/licenses/THIRD-PARTY-NOTICES.txt packaging/licenses/LGPL-3.0.txt \
+            packaging/licenses/GPL-3.0.txt stage-gui/
           macdeployqt "$app" -qmldir=crates/taffle-gui/src/ui/qml
       - name: Put the bundle through the window's own smoke, with Qt's own build gone
         # The window is proven the only way a bundled Qt tree can be: started. The self-test
@@ -761,6 +771,11 @@ jobs:
           mkdir -p stage-gui
           cp target/release/taffle-gui.exe stage-gui/taffle-gui.exe
           cp LICENSE README.md stage-gui/
+          # The window links Qt Bridge for Rust statically and carries Qt's DLLs, both LGPL-3.0.
+          # Staged here, they land in the zip and, through the installer's File /r, in the
+          # install directory.
+          cp packaging/licenses/THIRD-PARTY-NOTICES.txt packaging/licenses/LGPL-3.0.txt \
+            packaging/licenses/GPL-3.0.txt stage-gui/
           windeployqt --release --include-plugins qoffscreen \
             --qmldir crates/taffle-gui/src/ui/qml --no-translations stage-gui/taffle-gui.exe
       - name: Put the MSVC runtime beside the window
