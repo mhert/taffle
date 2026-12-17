@@ -17,12 +17,10 @@ thiserror = "2"
 anyhow = "1"
 sha1 = "0.10"
 tempfile = "3"
-# taffle-gui's Qt6/QML integration: the bridge macro crate, the Qt type wrappers, and the
-# build-time C++/moc/qrc glue. qt_full = QtGui + QtQml + QtQuickControls wrappers only.
-cxx = "1"
-cxx-qt = "0.9"
-cxx-qt-lib = { version = "0.9", default-features = false, features = ["qt_full"] }
-cxx-qt-build = "0.9"
+# taffle-gui's Qt6/QML integration: Qt Bridge for Rust, which needs Qt 6.10 or newer (with
+# qtbase's private headers) and finds it through `qmake` on PATH. Pinned exactly: it is a 0.x
+# crate, and the window leans on how it borrows the objects QML holds.
+qtbridge = "=0.4.1"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

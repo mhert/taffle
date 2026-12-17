@@ -1,6 +1,6 @@
 // The one window: the queue of books over the book being edited, the options panel beside them,
 // and what a batch is started and stopped with underneath. Nothing is decided here — every control
-// calls into the TaffleApp bridge, and every row reads back off it.
+// calls into App, and every row reads back off the two lists App keeps up to date.
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Dialogs
@@ -26,9 +26,14 @@ ApplicationWindow {
                                  + 2 * content.anchors.margins + content.spacing)
     visible: true
 
-    // The bridge. Held as a property of the window rather than by id alone, so that a delegate
-    // taking it as a property of its own can be handed it by name without naming itself.
-    readonly property TaffleApp app: TaffleApp {}
+    // The objects every control calls into and every row is read off, handed over by the process
+    // that opened the window rather than made here: App, the files of the book being edited, the
+    // queue, and whether this run is the self-test. Held as properties of the window, so that a
+    // delegate taking one as a property of its own can be handed it by name without naming itself.
+    required property App app
+    required property FileList files
+    required property Queue queue
+    required property bool smokeMode
 
     // An empty window instantiates none of what a batch shows — no row, no bar, no line saying
     // what a book came to — so a smoke run of one would boot half the chrome and call it proof.
@@ -36,20 +41,20 @@ ApplicationWindow {
     // the run that quits on that frame has drawn the whole of it. The queue is then left at its
     // end: a view creates only the rows it is showing, the drill queues one book for every way a
     // batch can leave one, and three of those rows stand taller than the third of the window the
-    // queue keeps — so the last of them, the book that was stopped, is drawn only from there.
-    Component.onCompleted: if (window.app.smokeMode) {
+    // queue keeps — so the last of them, the book that was stopped, is drawn only from there. The
+    // rows arrive on the queue's own turn of the event loop rather than with the drill, so the
+    // queue is put at its end where they land (see the queue below).
+    Component.onCompleted: if (window.smokeMode)
         window.app.smokeDrill()
-        queue.positionViewAtEnd()
-    }
 
     // The smoke run leaves on the window's own completion signal rather than after a wall-clock
     // interval, which would only ever be a guess at how slowly the slowest machine boots.
     // afterAnimating is emitted on the GUI thread (the other scene graph signals are not) every
     // time the render loop is about to draw a frame, so the first one is the observable proof
     // that the whole tree was instantiated and the window came up.
-    onAfterAnimating: if (window.app.smokeMode) Qt.exit(0)
+    onAfterAnimating: if (window.smokeMode) Qt.exit(0)
 
-    // What a file dialog and a drop hand over is a URL, and every bridge call takes a plain
+    // What a file dialog and a drop hand over is a URL, and every call into App takes a plain
     // filesystem path; QML has no call of its own that turns the one into the other. This is the
     // only place in the window that does it, so the dialogs and the panel beside them all hand
     // their URLs here. Only a "file://" URL names something this machine can open, so anything
@@ -69,17 +74,17 @@ ApplicationWindow {
         return /^\/[A-Za-z]:/.test(path) ? path.substring(1) : path
     }
 
-    // What addFiles reads: one plain path per line, in the order they were handed over. A URL that
-    // names no local file is left out rather than passed on as if it were a path, so a drop that
-    // carries nothing openable adds nothing.
+    // What addFiles reads: the plain paths, in the order they were handed over. A URL that names
+    // no local file is left out rather than passed on as if it were a path, so a drop that carries
+    // nothing openable adds nothing.
     function localPaths(urls) {
-        let lines = []
+        let paths = []
         for (let at = 0; at < urls.length; ++at) {
             const path = window.localPath(urls[at])
             if (path !== "")
-                lines.push(path)
+                paths.push(path)
         }
-        return lines.join("\n")
+        return paths
     }
 
     FileDialog {
@@ -122,13 +127,16 @@ ApplicationWindow {
                         anchors.fill: parent
                         clip: true
                         spacing: 4
-                        // The queue is counted rather than modelled: what a row shows is read off
-                        // the bridge by its number, and the bridge's revision is what re-reads it.
-                        model: window.app.bookCount
+                        // Each row is a book of the queue, and says what its roles say: a book
+                        // that moves on redraws its own row and no other.
+                        model: window.queue
                         delegate: BookRow {
                             app: window.app
                             width: queue.width
                         }
+                        // See the drill above: the self-test's rows are drawn from the end.
+                        onCountChanged: if (window.smokeMode)
+                            queue.positionViewAtEnd()
 
                         ScrollBar.vertical: ScrollBar {}
                     }
@@ -167,20 +175,21 @@ ApplicationWindow {
                             id: fileList
                             anchors.fill: parent
                             clip: true
-                            model: window.app.fileCount
+                            model: window.files
 
                             ScrollBar.vertical: ScrollBar {}
 
                             // The inputs play in the order they are listed and each of them begins
                             // a chapter, so dragging a row is editing the book rather than tidying
                             // a view. The move commits on the drop and not while the row is held:
-                            // the rows are numbers that re-read on a revision bump, and reordering
-                            // them mid-gesture would rebind the very row being dragged.
+                            // a move rewrites the rows it steps over, and rewriting them
+                            // mid-gesture would rebind the very row being dragged.
                             delegate: Item {
                                 id: row
                                 width: fileList.width
                                 height: content.height
-                                property int visualIndex: index
+                                required property int index
+                                required property string path
 
                                 Rectangle {
                                     id: content
@@ -197,10 +206,7 @@ ApplicationWindow {
                                         anchors.verticalCenter: parent.verticalCenter
                                         elide: Text.ElideMiddle
                                         color: row.ListView.isCurrentItem ? palette.highlightedText : palette.text
-                                        text: {
-                                            window.app.revision;
-                                            window.app.fileAt(row.visualIndex)
-                                        }
+                                        text: row.path
                                     }
 
                                     Drag.active: dragArea.drag.active
@@ -221,7 +227,7 @@ ApplicationWindow {
                                         drag.target: content
                                         drag.axis: Drag.YAxis
                                         onReleased: content.Drag.drop()
-                                        onClicked: fileList.currentIndex = row.visualIndex
+                                        onClicked: fileList.currentIndex = row.index
                                     }
                                 }
 
@@ -229,11 +235,11 @@ ApplicationWindow {
                                     id: dropTarget
                                     anchors.fill: parent
                                     keys: ["taffle-file-row"]
-                                    // The move takes the selection with it: the bridge answers
+                                    // The move takes the selection with it: App answers
                                     // with where the picked row ended up, so Remove stays aimed at
                                     // the file it was aimed at before the drag.
                                     onDropped: drop => {
-                                        fileList.currentIndex = window.app.moveFile(drop.source.visualIndex, row.visualIndex, fileList.currentIndex)
+                                        fileList.currentIndex = window.app.moveFile(drop.source.index, row.index, fileList.currentIndex)
                                     }
                                 }
                             }
@@ -271,7 +277,7 @@ ApplicationWindow {
             OptionsPanel {
                 id: options
                 app: window.app
-                onOutputPicked: file => window.app.setOutput(window.localPath(file))
+                onOutputPicked: file => window.app.output = window.localPath(file)
                 Layout.fillHeight: true
                 // A third of the window, and no more: a layout inside a layout would otherwise be
                 // handed every pixel the column beside it does not ask for, and the queue and the

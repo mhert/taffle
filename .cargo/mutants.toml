@@ -4,9 +4,10 @@
 # What the excluded crate is gated by instead, stated as what actually exists:
 #
 # - taffle-gui: a headless `--smoke` self-test that boots the whole QML chrome under the
-#   offscreen platform, drives a fake batch through the bridge and model, and fails on any QML
-#   diagnostic. It runs inside the `cargo test --workspace` of all four OS lanes — Linux, both
-#   macOS runners and Windows — each of which installs a Qt for exactly that, and once more in
+#   offscreen platform, drives a fake batch through the Qt Bridge objects and models, and fails
+#   on any QML diagnostic. It runs inside the `cargo test --workspace` of all four OS lanes —
+#   Linux, both macOS runners and Windows — each of which installs a Qt for exactly that, and once
+#   more in
 #   every release lane that ships the GUI: the Debian, Ubuntu and Arch packages are installed, the
 #   Windows installer is run, the macOS app bundle is assembled and deployed, the Linux AppImage is
 #   packed and started, and the same self-test is put to the binary each of them leaves behind.

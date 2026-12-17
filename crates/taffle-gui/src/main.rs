@@ -1,18 +1,21 @@
 //! Thin GUI frontend around the `taffle` library: the Qt boot, the smoke self-test, and
-//! nothing else — everything the chrome does lives behind `bridge`.
+//! nothing else — everything the chrome does lives behind `ui`.
 
 mod book;
-mod bridge;
 mod plan;
 mod rows;
 mod session;
+mod ui;
 mod worker;
 
+use std::cell::RefCell;
 use std::process::ExitCode;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::OnceLock;
+use std::rc::Rc;
 
-use cxx_qt_lib::{QGuiApplication, QQmlApplicationEngine, QUrl};
+use qtbridge::QApp;
+
+use ui::app::App;
+use ui::models::{FileList, Queue};
 
 const HELP: &str = "\
 taffle-gui (Qt frontend)
@@ -43,21 +46,6 @@ impl Cli {
     }
 }
 
-/// The parsed CLI, for the bridge's construction: QML instantiates the app object, so a
-/// constructor argument cannot carry these.
-static CLI: OnceLock<Cli> = OnceLock::new();
-
-/// The process's parsed CLI arguments.
-pub(crate) fn cli() -> &'static Cli {
-    CLI.get_or_init(Cli::default)
-}
-
-/// Set when the QML root component fails to load. Qt reports that through a signal and then
-/// carries on, leaving an engine with no window behind — the event loop would run forever with
-/// nothing to show — so the boot ends on this flag instead. It is a static because the handler
-/// that sets it may borrow nothing local: cxx-qt requires those closures to be `'static`.
-static ROOT_LOAD_FAILED: AtomicBool = AtomicBool::new(false);
-
 fn main() -> ExitCode {
     let cli = match Cli::parse(std::env::args().skip(1)) {
         Ok(cli) => cli,
@@ -70,23 +58,31 @@ fn main() -> ExitCode {
         print!("{HELP}");
         return ExitCode::SUCCESS;
     }
-    let _ = CLI.set(cli);
 
-    let mut app = QGuiApplication::new();
-    let mut engine = QQmlApplicationEngine::new();
-    // Kept alive across the load below: dropping the guard disconnects the handler.
-    let _load_failure = engine.as_mut().map(|engine| {
-        engine.on_object_creation_failed(|_, _| ROOT_LOAD_FAILED.store(true, Ordering::Relaxed))
-    });
-    if let Some(engine) = engine.as_mut() {
-        engine.load(&QUrl::from("qrc:/qt/qml/Taffle/qml/Main.qml"));
-    }
-    // A component compiled into the binary's own resources loads synchronously, so the failure
-    // has already been signalled by the time the load returns.
-    if ROOT_LOAD_FAILED.load(Ordering::Relaxed) {
-        return ExitCode::FAILURE;
-    }
-    let code = app.as_mut().map_or(1, |app| app.exec());
+    // The window is handed all three objects rather than instantiating any of them, so the smoke
+    // flag reaches App as a constructor argument, and App holds the very lists the window draws.
+    let files = Rc::new(RefCell::new(FileList::default()));
+    let queue = Rc::new(RefCell::new(Queue::default()));
+    let app = Rc::new(RefCell::new(App::new(
+        cli.smoke,
+        files.clone(),
+        queue.clone(),
+    )));
+    ui::embed();
+    // A root component that fails to load is reported on stderr and ends the event loop at once,
+    // with the code a clean exit has — which is why the smoke test reads stderr rather than
+    // trusting the code alone.
+    let code = QApp::new()
+        .application_name("Taffle")
+        .register::<App>()
+        .register::<FileList>()
+        .register::<Queue>()
+        .set_initial_object("app", app)
+        .set_initial_object("files", files)
+        .set_initial_object("queue", queue)
+        .set_initial_property("smokeMode", &cli.smoke)
+        .load_qml_from_file(ui::MAIN_QML)
+        .run();
     u8::try_from(code).map_or(ExitCode::FAILURE, ExitCode::from)
 }
 
@@ -141,9 +137,8 @@ mod tests {
     /// diagnostic on stderr and fails the test; a run that never finishes fails it too, at the
     /// deadline below.
     ///
-    /// Lives in the binary's unit tests because the cxx-qt C++ archive references bridge
-    /// symbols that only the binary target carries — a `tests/` integration target cannot
-    /// link against it.
+    /// Lives in the binary's unit tests because the crate is a binary alone: there is no library
+    /// target for a `tests/` integration target to link against.
     #[test]
     fn smoke_boots_the_chrome_headless() {
         /// The whole budget one smoke run gets before it is killed and reported as stuck. The
