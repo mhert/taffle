@@ -18,8 +18,8 @@ anyhow = "1"
 sha1 = "0.10"
 tempfile = "3"
 # taffle-gui's Qt6/QML integration: Qt Bridge for Rust, which needs Qt 6.10 or newer (with
-# qtbase's and qtdeclarative's private headers) and finds it through `qmake` on PATH. Pinned exactly: it is a 0.x
-# crate, and the window leans on how it borrows the objects QML holds.
+# qtbase's and qtdeclarative's private headers) and finds it through `qmake` on PATH. Pinned
+# exactly: it is a 0.x crate, and the window leans on how it borrows the objects QML holds.
 qtbridge = "=0.4.1"
 
 [workspace.lints.rust]
