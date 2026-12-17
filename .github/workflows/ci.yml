@@ -151,8 +151,14 @@ jobs:
           echo "LD_LIBRARY_PATH=$qt/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" >> "$GITHUB_ENV"
       - name: Install Qt 6.12.1 via aqt (macOS)
         if: runner.os == 'macOS'
-        # No LD_LIBRARY_PATH counterpart is needed: linking against Qt's frameworks records
-        # an rpath into this prefix, so the binary finds them wherever it is started from.
+        # No LD_LIBRARY_PATH counterpart is needed: the rpath below records this prefix into
+        # the binary, so it finds Qt's frameworks wherever it is started from. Qt Bridge for Rust
+        # links the frameworks as @rpath/... but records no rpath to resolve them by — its link
+        # flags come from a dependency's build script, and those reach no binary of ours — and
+        # the crate has no build script of its own to add one. Its README has
+        # DYLD_FRAMEWORK_PATH set instead, which this lane cannot lean on: a step runs under
+        # /bin/bash, and System Integrity Protection strips DYLD_* from the environment of every
+        # protected binary it starts, so cargo would never see it.
         run: |
           pipx install aqtinstall
           # pipx installs its entry points into PIPX_BIN_DIR, which this image puts on PATH
@@ -163,6 +169,7 @@ jobs:
           qt=$(ls -d "$HOME"/Qt/6.12.1/*/); qt="${qt%/}"
           echo "$qt/bin" >> "$GITHUB_PATH"
           echo "QMAKE=$qt/bin/qmake6" >> "$GITHUB_ENV"
+          echo "RUSTFLAGS=-C link-arg=-Wl,-rpath,$qt/lib" >> "$GITHUB_ENV"
       - name: Install Qt 6.12.1 via aqt (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
