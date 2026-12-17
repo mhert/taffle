@@ -129,8 +129,11 @@ jobs:
             gh release create "v$VERSION" --draft --title "v$VERSION" --generate-notes --repo "$GITHUB_REPOSITORY"
           fi
 
-  # Distro-native Debian/Ubuntu packages: each builds in its own distro container
-  # so the binary links that distro's libopus and the Depends resolve against it.
+  # Distro-native Debian/Ubuntu packages of the command: each builds in its own distro
+  # container so the binary links that distro's libopus and the Depends resolve against it.
+  # The window is not built here: Qt Bridge for Rust needs Qt 6.10 or newer with qtbase's
+  # private headers, and neither of these distros carries that Qt. It gets a deb of its own
+  # in deb-gui below, on the one distro that does; users of these two take the AppImage.
   deb:
     needs: prepare
     runs-on: ubuntu-24.04
@@ -149,15 +152,8 @@ jobs:
           # ca-certificates: the container has none, so the rustup installer's
           # HTTPS download fails with a curl (77) certificate error otherwise.
           # python3: scripts/smoke.sh writes its test WAV with it.
-          # The qt6 dev packages are what taffle-gui's build script compiles its QML module
-          # against; the qml6 modules are what the installed binary imports at run time, which
-          # is what the smoke below exercises.
           apt-get install -y --no-install-recommends \
-            ca-certificates curl git build-essential pkg-config libopus-dev python3 \
-            qt6-base-dev qt6-declarative-dev qml6-module-qtqml qml6-module-qtquick \
-            qml6-module-qtquick-controls qml6-module-qtquick-layouts \
-            qml6-module-qtquick-templates qml6-module-qtquick-window \
-            qml6-module-qtquick-dialogs
+            ca-certificates curl git build-essential pkg-config libopus-dev python3
           # gh is not in the distro repos, and the release upload runs inside this
           # container, so install it from GitHub's apt repository.
           install -d -m 0755 /etc/apt/keyrings
@@ -182,13 +178,9 @@ jobs:
           VERSION: ${{ needs.prepare.outputs.version }}
         run: |
           . "$HOME/.cargo/env"
-          cargo build --release --locked -p taffle-cli -p taffle-gui
-          # Each package is renamed as it is built rather than both afterwards: the two runs
-          # write into the same target/debian, so one glob at the end would see two files.
+          cargo build --release --locked -p taffle-cli
           cargo deb -p taffle-cli --no-build --deb-version "$VERSION"
           mv target/debian/taffle-cli_*.deb "taffle-cli_${VERSION}_amd64_${{ matrix.tag }}.deb"
-          cargo deb -p taffle-gui --no-build --deb-version "$VERSION"
-          mv target/debian/taffle-gui_*.deb "taffle-gui_${VERSION}_amd64_${{ matrix.tag }}.deb"
       - name: The command-line package declares the libopus it links
         # A package whose $auto silently resolved to nothing installs cleanly and
         # then fails to run, which is the worse failure of the two because it
@@ -196,32 +188,101 @@ jobs:
         run: |
           dpkg -I taffle-cli_*_${{ matrix.tag }}.deb
           dpkg -I taffle-cli_*_${{ matrix.tag }}.deb | grep -q 'Depends:.*libopus'
-      - name: The GUI package declares the Qt it links
-        # Same failure, one library further: the GUI binary is nothing without Qt, so a $auto
-        # that resolved to no Qt at all is a package that installs and then will not start.
-        # The pattern is libqt6 rather than qt because the manifest also names the qml6-module
-        # packages outright, and those would satisfy a looser pattern whether or not $auto
-        # resolved anything at all; only dpkg-shlibdeps can put a libqt6* library package in
-        # this field. The hand-written module names need no grep of their own: a name that does
-        # not exist fails the install in the next step.
+      - name: Install it and put it through the smoke
         run: |
-          dpkg -I taffle-gui_*_${{ matrix.tag }}.deb
-          dpkg -I taffle-gui_*_${{ matrix.tag }}.deb | grep -q 'Depends:.*libqt6'
-      - name: Install both and put each through its own smoke
-        run: |
-          apt-get install -y ./taffle-cli_*_${{ matrix.tag }}.deb ./taffle-gui_*_${{ matrix.tag }}.deb
+          apt-get install -y ./taffle-cli_*_${{ matrix.tag }}.deb
           sh scripts/smoke.sh taffle
+      - name: Upload
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          if [ "${{ needs.prepare.outputs.is_release }}" != "true" ]; then exit 0; fi
+          gh release upload "v$VERSION" \
+            taffle-cli_*_${{ matrix.tag }}.deb --repo "${GITHUB_REPOSITORY}" --clobber
+      - if: needs.prepare.outputs.is_release != 'true'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with: { name: "deb-${{ matrix.tag }}", path: "*.deb" }
+
+  # The window's Debian/Ubuntu package, built on Ubuntu 26.04 alone: Qt Bridge for Rust needs
+  # Qt 6.10 or newer with qtbase's private headers, and 26.04 is the first Ubuntu to ship that
+  # Qt (6.10.2) — Ubuntu 24.04's 6.4 and Debian 13's 6.8 are both too old. Built in the distro's
+  # own container for the same reason the command's debs are: the binary links that distro's
+  # Qt and libopus, and the Depends resolve against it.
+  deb-gui:
+    needs: prepare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    container: ubuntu:26.04
+    steps:
+      - name: Build deps
+        run: |
+          apt-get update
+          # ca-certificates: the container has none, so the rustup installer's
+          # HTTPS download fails with a curl (77) certificate error otherwise.
+          # python3: scripts/smoke.sh writes its test WAV with it.
+          # The qt6 dev packages, qtbase's private headers among them, are what qtbridge compiles
+          # its bridge against; the qml6 modules are what the installed binary imports at run
+          # time, which is what the smoke below exercises.
+          apt-get install -y --no-install-recommends \
+            ca-certificates curl git build-essential pkg-config libopus-dev python3 \
+            qt6-base-dev qt6-base-private-dev qt6-declarative-dev \
+            qml6-module-qtqml qml6-module-qtqml-models qml6-module-qtqml-workerscript \
+            qml6-module-qtquick qml6-module-qtquick-controls qml6-module-qtquick-layouts \
+            qml6-module-qtquick-templates qml6-module-qtquick-window \
+            qml6-module-qtquick-dialogs
+          # qt6-base-dev links only qmake6 into /usr/bin; the plain `qmake` that qtbridge looks
+          # for on PATH exists only in /usr/lib/qt6/bin, where qmake6 itself lives.
+          echo /usr/lib/qt6/bin >> "$GITHUB_PATH"
+          echo "QMAKE=/usr/lib/qt6/bin/qmake6" >> "$GITHUB_ENV"
+          # gh is not in the distro repos, and the release upload runs inside this
+          # container, so install it from GitHub's apt repository.
+          install -d -m 0755 /etc/apt/keyrings
+          curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg -o /etc/apt/keyrings/githubcli-archive-keyring.gpg
+          chmod go+r /etc/apt/keyrings/githubcli-archive-keyring.gpg
+          echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" > /etc/apt/sources.list.d/github-cli.list
+          apt-get update
+          apt-get install -y gh
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.prepare.outputs.ref || github.sha }}
+      - name: Rust and cargo-deb
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain 1.94.0
+          . "$HOME/.cargo/env"
+          # Pinned for the reason the command's deb job gives.
+          cargo install cargo-deb --version 3.7.0 --locked
+      - name: Build + package
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          . "$HOME/.cargo/env"
+          cargo build --release --locked -p taffle-gui
+          cargo deb -p taffle-gui --no-build --deb-version "$VERSION"
+          mv target/debian/taffle-gui_*.deb "taffle-gui_${VERSION}_amd64_ubuntu26.04.deb"
+      - name: The GUI package declares the Qt it links
+        # The failure the command's deb job guards against, one library further: the GUI binary
+        # is nothing without Qt, so a $auto that resolved to no Qt at all is a package that
+        # installs and then will not start. The pattern is libqt6 rather than qt because the
+        # manifest also names the qml6-module packages outright, and those would satisfy a looser
+        # pattern whether or not $auto resolved anything at all; only dpkg-shlibdeps can put a
+        # libqt6* library package in this field. The hand-written module names need no grep of
+        # their own: a name that does not exist fails the install in the next step.
+        run: |
+          dpkg -I taffle-gui_*_ubuntu26.04.deb
+          dpkg -I taffle-gui_*_ubuntu26.04.deb | grep -q 'Depends:.*libqt6'
+      - name: Install it and put it through the window's own smoke
+        run: |
+          apt-get install -y ./taffle-gui_*_ubuntu26.04.deb
           # The frontend's own self-test, run against what the package installed rather than what
-          # the build produced: it boots the whole QML chrome offscreen and exits. The style is
-          # pinned to the one Qt itself ships, as the crate's test run does, so a distro's default
-          # style is not what decides this lane. The bound is the same 30 seconds that test allows
-          # the run, so a boot that never finishes fails here instead of sitting until the job's
-          # own ceiling with nothing said.
+          # the build produced: it boots the whole QML chrome offscreen and exits, non-zero if the
+          # window never loaded. The style is pinned to the one Qt itself ships, as the crate's
+          # test run does, so a distro's default style is not what decides this lane. The bound is
+          # the same 30 seconds that test allows the run, so a boot that never finishes fails here
+          # instead of sitting until the job's own ceiling with nothing said.
           #
           # This is also the only place a distro Qt runs this chrome at all — the CI test lanes
-          # pin Qt's own 6.7.2 against a hang seen on a different frontend under Ubuntu's 6.4.2 —
-          # so what comes back here, on the first dry run, is what says whether that pin is a
-          # version preference or a requirement.
+          # run Qt's own 6.12.1 — so this is where Ubuntu's 6.10 build of it is proven.
           QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software QT_QUICK_CONTROLS_STYLE=Basic \
             QT_FORCE_STDERR_LOGGING=1 timeout 30 taffle-gui --smoke
       - name: Upload
@@ -231,11 +292,10 @@ jobs:
         run: |
           if [ "${{ needs.prepare.outputs.is_release }}" != "true" ]; then exit 0; fi
           gh release upload "v$VERSION" \
-            taffle-cli_*_${{ matrix.tag }}.deb \
-            taffle-gui_*_${{ matrix.tag }}.deb --repo "${GITHUB_REPOSITORY}" --clobber
+            taffle-gui_*_ubuntu26.04.deb --repo "${GITHUB_REPOSITORY}" --clobber
       - if: needs.prepare.outputs.is_release != 'true'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with: { name: "deb-${{ matrix.tag }}", path: "*.deb" }
+        with: { name: "deb-ubuntu26.04", path: "*.deb" }
 
   # Distro-native Arch package: makepkg only runs on Arch, so this builds in an
   # archlinux container and ships the built package plus the PKGBUILD.
@@ -284,7 +344,7 @@ jobs:
           pacman -U --noconfirm ./*.pkg.tar.zst
           sh scripts/smoke.sh taffle
           # The frontend's own self-test against the binary the package installed, bounded and
-          # pinned to Qt's own style for the reasons the deb job states.
+          # pinned to Qt's own style for the reasons the deb-gui job states.
           QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software QT_QUICK_CONTROLS_STYLE=Basic \
             QT_FORCE_STDERR_LOGGING=1 timeout 30 taffle-gui --smoke
       - name: Upload
@@ -308,9 +368,12 @@ jobs:
   # It is built on ubuntu-22.04 where every other Linux lane runs 24.04, and that is
   # the point: an AppImage takes the glibc it was linked against as its floor, so the
   # older runner is what lets the file run on distros the newer one would shut out.
-  # The Qt inside is aqt's 6.7.2 — the version the frontend was developed against —
-  # not the distro's: the deb and Arch lanes exist to link the distro's own Qt; this
-  # lane exists to carry everything itself.
+  # aqt's Qt 6.12.1 asks for no glibc newer than 2.34, so it keeps that floor where the
+  # runner puts it. The Qt inside is aqt's 6.12.1 — the version the CI test lanes run
+  # the frontend on, and the one Qt Bridge for Rust recommends — not the distro's: the
+  # deb and Arch lanes exist to link the distro's own Qt; this lane exists to carry
+  # everything itself, and it is what Ubuntu and Debian releases too old for the
+  # window's deb install instead.
   appimage:
     needs: prepare
     runs-on: ubuntu-22.04
@@ -320,7 +383,7 @@ jobs:
         with:
           ref: ${{ needs.prepare.outputs.ref || github.sha }}
       - run: rustup show
-      - name: Install Qt 6.7.2 via aqt
+      - name: Install Qt 6.12.1 via aqt
         # The same aqt install the CI test lane uses, with two additions. The xcb
         # libraries: the AppImage has to carry Qt's xcb platform plugin for the desktops
         # it will run on, and linuxdeploy can only bundle that plugin's dependencies if
@@ -339,8 +402,9 @@ jobs:
           pipx install aqtinstall
           # The linux desktop arch is named linux_gcc_64 for Qt >= 6.7 (plain gcc_64 matches
           # nothing); glob the created directory rather than assuming what it is named on disk.
-          aqt install-qt linux desktop 6.7.2 linux_gcc_64 -O "$HOME/Qt"
-          qt=$(ls -d "$HOME"/Qt/6.7.2/*/); qt="${qt%/}"
+          aqt install-qt linux desktop 6.12.1 linux_gcc_64 -O "$HOME/Qt"
+          qt=$(ls -d "$HOME"/Qt/6.12.1/*/); qt="${qt%/}"
+          # qtbridge locates Qt through the qmake on PATH.
           echo "$qt/bin" >> "$GITHUB_PATH"
           echo "QMAKE=$qt/bin/qmake6" >> "$GITHUB_ENV"
           # linuxdeploy resolves the binary's Qt libraries through the loader path, so
@@ -434,8 +498,8 @@ jobs:
     needs: prepare
     runs-on: ${{ matrix.os }}
     # 60 rather than the 45 this job held while it built the command line alone: it now
-    # installs a Qt as well, compiles the frontend's cxx-qt shim layer — generated C++,
-    # moc, and the QML module — against it, and deploys that Qt into a bundle. The Windows
+    # installs a Qt as well, compiles Qt Bridge for Rust's C++ bridge (cxx-qt underneath)
+    # against it, and deploys that Qt into a bundle. The Windows
     # job builds the same two programs and is given the same hour.
     timeout-minutes: 60
     strategy:
@@ -453,10 +517,11 @@ jobs:
         run: |
           brew install opus pkg-config
           echo "PKG_CONFIG_PATH=$(brew --prefix)/lib/pkgconfig" >> "$GITHUB_ENV"
-      - name: Install Qt 6.7.2 via aqt
-        # Qt's own binaries rather than anything the runner ships: the frontend's build script
-        # compiles its QML module against them, and macdeployqt below copies them into the
-        # bundle. 6.7.2 is the version the frontend was developed against. No LD_LIBRARY_PATH
+      - name: Install Qt 6.12.1 via aqt
+        # Qt's own binaries rather than anything the runner ships: Qt Bridge for Rust wants Qt
+        # 6.10 or newer with qtbase's private headers, which aqt installs, finds it through the
+        # qmake on PATH, and compiles its bridge against it; macdeployqt below copies it into
+        # the bundle. 6.12.1 is the version the CI test lanes run. No LD_LIBRARY_PATH
         # counterpart is needed: linking against Qt's frameworks records an rpath into this
         # prefix, so the build's own binary finds them wherever it is started from.
         run: |
@@ -465,8 +530,8 @@ jobs:
           # for interactive shells only — and a workflow step is not one. Ask pipx where it
           # put aqt rather than hoping the directory is on PATH.
           "$(pipx environment --value PIPX_BIN_DIR)/aqt" \
-            install-qt mac desktop 6.7.2 clang_64 -O "$HOME/Qt"
-          qt=$(ls -d "$HOME"/Qt/6.7.2/*/); qt="${qt%/}"
+            install-qt mac desktop 6.12.1 clang_64 -O "$HOME/Qt"
+          qt=$(ls -d "$HOME"/Qt/6.12.1/*/); qt="${qt%/}"
           echo "$qt/bin" >> "$GITHUB_PATH"
           echo "QMAKE=$qt/bin/qmake6" >> "$GITHUB_ENV"
       - name: Build
@@ -508,7 +573,7 @@ jobs:
         #
         # macdeployqt copies the Qt frameworks the binary links into Contents/Frameworks and
         # rewrites its load paths to reach them there. What it cannot read off a binary is QML:
-        # the chrome's modules are compiled into the executable as resources, so -qmldir points
+        # the chrome's QML is compiled into the executable as resources, so -qmldir points
         # it at the same QML sources the build compiled and it learns from their import lines
         # which QtQuick modules and style plugins to bundle.
         run: |
@@ -586,18 +651,18 @@ jobs:
         with:
           ref: ${{ needs.prepare.outputs.ref || github.sha }}
       - run: rustup show
-      - name: Install Qt 6.7.2 via aqt
+      - name: Install Qt 6.12.1 via aqt
         shell: pwsh
-        # Qt's own binaries rather than anything the runner ships: the frontend's build script
-        # compiles its QML module against them, and windeployqt below bundles them. 6.7.2 ships
-        # a win64_msvc2019_64 build and no 2022 one; the runner's MSVC 2022 compiles the C++
-        # shims against it, the two share an ABI. Windows reads no rpath, so Qt's DLLs are found
-        # through PATH — and that entry has to be a native path, which is why this step is
-        # PowerShell rather than bash.
+        # Qt's own binaries rather than anything the runner ships: Qt Bridge for Rust wants Qt
+        # 6.10 or newer with qtbase's private headers, which aqt installs, finds it through the
+        # qmake on PATH, and compiles its bridge against it; windeployqt below bundles it. 6.12
+        # ships a win64_msvc2022_64 build, matching the runner's MSVC 2022. Windows reads no
+        # rpath, so Qt's DLLs are found through PATH — and that entry has to be a native path,
+        # which is why this step is PowerShell rather than bash.
         run: |
           pipx install aqtinstall
-          aqt install-qt windows desktop 6.7.2 win64_msvc2019_64 -O "$HOME\Qt"
-          $qt = (Get-ChildItem -Directory "$HOME\Qt\6.7.2")[0].FullName
+          aqt install-qt windows desktop 6.12.1 win64_msvc2022_64 -O "$HOME\Qt"
+          $qt = (Get-ChildItem -Directory "$HOME\Qt\6.12.1")[0].FullName
           Add-Content -Path $env:GITHUB_PATH -Value "$qt\bin"
           Add-Content -Path $env:GITHUB_ENV -Value "QMAKE=$qt\bin\qmake6.exe"
           Add-Content -Path $env:GITHUB_ENV -Value "QT_BIN=$qt\bin"
@@ -633,7 +698,7 @@ jobs:
         shell: bash
         # windeployqt reads the binary's imports for the Qt libraries and copies them in beside
         # it, together with the plugins Qt loads by name rather than by import. What it cannot
-        # read off a binary is QML: the chrome's modules are compiled into the executable as
+        # read off a binary is QML: the chrome's QML is compiled into the executable as
         # resources, so --qmldir points it at the same QML sources the build compiled and it
         # learns from their import lines which QtQuick modules and style plugins to bundle.
         # --no-translations because nothing here is translated: Qt's catalogs would be
@@ -791,7 +856,7 @@ jobs:
 
   checksums:
     if: needs.prepare.outputs.is_release == 'true'
-    needs: [prepare, deb, arch, appimage, macos, windows]
+    needs: [prepare, deb, deb-gui, arch, appimage, macos, windows]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:

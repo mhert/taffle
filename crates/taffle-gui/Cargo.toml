@@ -36,8 +36,8 @@ name = "taffle-gui"
 # QtQml.Models and QtQml.WorkerScript in through `auto` import lines the engine follows on every
 # load, so no import line in src/ui/qml/ names them either. Whether a distro's own package
 # dependencies happen to chain those two in differs between distros, so they are named here
-# rather than leaned on. Debian and Ubuntu spell all nine the same, so one table stays right for
-# both.
+# rather than leaned on. The package is built for Ubuntu 26.04 alone — the first Debian or Ubuntu
+# whose Qt is new enough for Qt Bridge for Rust — and all nine names resolve there as written.
 depends = "$auto, qml6-module-qtqml, qml6-module-qtqml-models, qml6-module-qtqml-workerscript, qml6-module-qtquick, qml6-module-qtquick-controls, qml6-module-qtquick-layouts, qml6-module-qtquick-templates, qml6-module-qtquick-window, qml6-module-qtquick-dialogs"
 maintainer = "mhert <mathias@mh.cx>"
 # Debian Policy asks every package to carry a verbatim copy of its license, and without this
