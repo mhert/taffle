@@ -28,8 +28,8 @@ jobs:
   clippy:
     name: clippy
     runs-on: ubuntu-24.04
-    # Qt Bridge for Rust needs Qt 6.10 or newer with qtbase's private headers, which Ubuntu 24.04
-    # does not carry and Ubuntu 26.04 does. The runner image stays 24.04; the job runs inside a
+    # Qt Bridge for Rust needs Qt 6.10 or newer with qtbase's and qtdeclarative's private headers,
+    # which Ubuntu 24.04 does not carry and Ubuntu 26.04 does. The runner image stays 24.04; the job runs inside a
     # 26.04 container, where the distro's own Qt is the one clippy compiles against.
     container: ubuntu:26.04
     # 45 rather than the 30 the other Rust-only lanes get: qtbridge's dependencies compile C++
@@ -62,8 +62,11 @@ jobs:
             qml6-module-qtquick qml6-module-qtquick-controls qml6-module-qtquick-layouts \
             qml6-module-qtquick-templates qml6-module-qtquick-window \
             qml6-module-qtquick-dialogs
-          # qt6-base-dev links only qmake6 into /usr/bin; the plain `qmake` that qtbridge looks
-          # for on PATH exists only in /usr/lib/qt6/bin, where qmake6 itself lives.
+          # qtbridge's build finds Qt through qt-build-utils, which reads $QMAKE first and only
+          # then looks for qmake6 or qmake on PATH; QMAKE names the one this lane means. Qt's bin
+          # directory goes on PATH as well because that is what qtbridge documents as its
+          # requirement — qt6-base-dev links only qmake6 into /usr/bin, and the plain `qmake`
+          # it names exists only in /usr/lib/qt6/bin, where qmake6 itself lives.
           echo /usr/lib/qt6/bin >> "$GITHUB_PATH"
           echo "QMAKE=/usr/lib/qt6/bin/qmake6" >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -123,9 +126,10 @@ jobs:
           brew install opus pkg-config
           echo "PKG_CONFIG_PATH=$(brew --prefix)/lib/pkgconfig" >> "$GITHUB_ENV"
       # Qt's own 6.12.1 binaries rather than whatever the platform ships: Qt Bridge for Rust
-      # wants Qt 6.10 or newer with qtbase's private headers, which aqt installs and which
-      # Ubuntu 24.04's 6.4 lacks. The clippy lane gets the same from Ubuntu 26.04's packages;
-      # running the window against a distro's Qt is the job of the deb lane, not these. Nothing
+      # wants Qt 6.10 or newer with qtbase's and qtdeclarative's private headers, which aqt
+      # installs and which Ubuntu 24.04's 6.4 lacks. The clippy lane gets the same from Ubuntu
+      # 26.04's packages; running the window against a distro's Qt is the job of the release
+      # workflow's deb-gui and Arch lanes, not these. Nothing
       # here sets QT_QPA_PLATFORM or QT_QUICK_BACKEND — the smoke test puts both on the child it
       # spawns, so that run is the same on a bare runner as on a desktop. qtbridge locates Qt
       # through the qmake on PATH, which is why each lane puts Qt's bin directory there.
@@ -184,6 +188,9 @@ jobs:
         # reads the new layout. The pin is a commit hash, so what runs here cannot change under
         # this workflow; it goes back to a PyPI version once a release carries the fix. The other
         # platforms' repositories kept their layout, so their lanes stay on the release.
+        #
+        # The same pin stands in release.yml's windows job: change the two together, or the
+        # release builds against an install this lane never tested.
         run: |
           pipx install "git+https://github.com/miurahr/aqtinstall@4c759852b1108cc801d8e24979136b895b5155d4"
           aqt install-qt windows desktop 6.12.1 win64_msvc2022_64 -O "$HOME\Qt"
