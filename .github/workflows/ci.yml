@@ -28,31 +28,55 @@ jobs:
   clippy:
     name: clippy
     runs-on: ubuntu-24.04
-    # 45 rather than the 30 the other Rust-only lanes get: this one compiles the cxx-qt shim layer
-    # — the generated C++, moc, and the QML module — on top of the Rust tree, and a cold build of
-    # that shape has been measured overrunning 30 minutes on an uncached runner. A warm cache
-    # returns it in minutes; the ceiling is here for the first run of a branch.
+    # Qt Bridge for Rust needs Qt 6.10 or newer with qtbase's and qtdeclarative's private headers,
+    # which Ubuntu 24.04 does not carry and Ubuntu 26.04 does. The runner image stays 24.04; the job runs inside a
+    # 26.04 container, where the distro's own Qt is the one clippy compiles against.
+    container: ubuntu:26.04
+    # 45 rather than the 30 the other Rust-only lanes get: qtbridge's dependencies compile C++
+    # (cxx-qt's bridge code) on top of the Rust tree, and a cold build of that shape overruns 30
+    # minutes on an uncached runner. A warm cache returns it in minutes; the ceiling is here for
+    # the first run of a branch.
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - run: rustup show
-      - uses: Swatinem/rust-cache@v2
+      # A fresh container has no sudo, no curl, no certificates, no C/C++ toolchain, no git and no
+      # rustup, and the steps below need every one of them; it is also root, so nothing here asks
+      # for sudo. Git comes before the checkout so that it clones rather than falling back to
+      # downloading an archive.
+      #
       # taf-encode decodes Opus through libopus. Without the system library, its
       # bindings fall back to building a vendored copy, which takes minutes and
       # wants a CMake older than 4.
       #
-      # taffle-gui compiles a Qt6/QML module in its build script, so `--all-targets` needs
-      # Qt's development files and the qmake6 they carry, plus the qml6 modules its QML
-      # imports. Ubuntu's 6.4 is the oldest Qt that compiles at all: below it cxx-qt-lib
-      # drops the load-failure signal the boot connects. Running the chrome offscreen is
-      # what the newer Qt is pinned for, and that happens in the test lanes.
+      # taffle-gui finds Qt through the qmake on PATH, so `--all-targets` needs Qt's development
+      # files, the private headers of both qtbase (qt6-base-private-dev) and qtdeclarative
+      # (qt6-declarative-private-dev) — Qt Bridge's runtime reaches into QtQml's private
+      # qqmldata_p.h, and Debian ships each module's private headers apart from its public
+      # ones — and the qml6 modules its QML imports. Running the chrome offscreen happens in the
+      # test lanes, not here.
       - run: |
-          sudo apt-get update
-          sudo apt-get install -y libopus-dev \
-            qt6-base-dev qt6-declarative-dev qml6-module-qtqml qml6-module-qtquick \
-            qml6-module-qtquick-controls qml6-module-qtquick-layouts \
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            build-essential curl ca-certificates git pkg-config libopus-dev \
+            qt6-base-dev qt6-base-private-dev qt6-declarative-dev qt6-declarative-private-dev \
+            qml6-module-qtqml qml6-module-qtqml-models qml6-module-qtqml-workerscript \
+            qml6-module-qtquick qml6-module-qtquick-controls qml6-module-qtquick-layouts \
             qml6-module-qtquick-templates qml6-module-qtquick-window \
             qml6-module-qtquick-dialogs
+          # qtbridge's build finds Qt through qt-build-utils, which reads $QMAKE first and only
+          # then looks for qmake6 or qmake on PATH; QMAKE names the one this lane means. Qt's bin
+          # directory goes on PATH as well because that is what qtbridge documents as its
+          # requirement — qt6-base-dev links only qmake6 into /usr/bin, and the plain `qmake`
+          # it names exists only in /usr/lib/qt6/bin, where qmake6 itself lives.
+          echo /usr/lib/qt6/bin >> "$GITHUB_PATH"
+          echo "QMAKE=/usr/lib/qt6/bin/qmake6" >> "$GITHUB_ENV"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # The runner image's rustup is not in the container; install it with no toolchain, and let
+      # `rustup show` fetch the one rust-toolchain.toml names.
+      - run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - run: rustup show
+      - uses: Swatinem/rust-cache@v2
       - run: cargo clippy --all-targets --all-features -- -D warnings
 
   deny:
@@ -101,17 +125,15 @@ jobs:
         run: |
           brew install opus pkg-config
           echo "PKG_CONFIG_PATH=$(brew --prefix)/lib/pkgconfig" >> "$GITHUB_ENV"
-      # Qt's own 6.7.2 binaries rather than whatever the platform ships: it is the version
-      # the frontend was developed against, and a different Qt/QML chrome was seen hanging an
-      # offscreen QtQuick boot on a headless runner under Ubuntu's Qt 6.4.2. That hang is an
-      # observation from that other chrome; this one has never been put to a distro Qt in
-      # these lanes. What tests it is the release lane, which installs the Ubuntu package and
-      # runs this very self-test against the distro's Qt 6.4 under a 30-second bound — so the
-      # first release dry run is what settles whether the pin is a version preference or a
-      # requirement. Nothing here sets QT_QPA_PLATFORM or QT_QUICK_BACKEND — the smoke test
-      # puts both on the child it spawns, so that run is the same on a bare runner as on a
-      # desktop.
-      - name: Install Qt 6.7.2 via aqt (Linux)
+      # Qt's own 6.12.1 binaries rather than whatever the platform ships: Qt Bridge for Rust
+      # wants Qt 6.10 or newer with qtbase's and qtdeclarative's private headers, which aqt
+      # installs and which Ubuntu 24.04's 6.4 lacks. The clippy lane gets the same from Ubuntu
+      # 26.04's packages; running the window against a distro's Qt is the job of the release
+      # workflow's deb-gui and Arch lanes, not these. Nothing
+      # here sets QT_QPA_PLATFORM or QT_QUICK_BACKEND — the smoke test puts both on the child it
+      # spawns, so that run is the same on a bare runner as on a desktop. qtbridge locates Qt
+      # through the qmake on PATH, which is why each lane puts Qt's bin directory there.
+      - name: Install Qt 6.12.1 via aqt (Linux)
         if: runner.os == 'Linux'
         # aqt ships only Qt's own binaries, so install the system libraries QtGui and
         # QtQuick load at runtime. No GPU driver goes beside them — no Mesa rasterizer, no
@@ -126,36 +148,53 @@ jobs:
           pipx install aqtinstall
           # The linux desktop arch is named linux_gcc_64 for Qt >= 6.7 (plain gcc_64 matches
           # nothing); glob the created directory rather than assuming what it is named on disk.
-          aqt install-qt linux desktop 6.7.2 linux_gcc_64 -O "$HOME/Qt"
-          qt=$(ls -d "$HOME"/Qt/6.7.2/*/); qt="${qt%/}"
+          aqt install-qt linux desktop 6.12.1 linux_gcc_64 -O "$HOME/Qt"
+          qt=$(ls -d "$HOME"/Qt/6.12.1/*/); qt="${qt%/}"
           echo "$qt/bin" >> "$GITHUB_PATH"
           echo "QMAKE=$qt/bin/qmake6" >> "$GITHUB_ENV"
           echo "LD_LIBRARY_PATH=$qt/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" >> "$GITHUB_ENV"
-      - name: Install Qt 6.7.2 via aqt (macOS)
+      - name: Install Qt 6.12.1 via aqt (macOS)
         if: runner.os == 'macOS'
-        # No LD_LIBRARY_PATH counterpart is needed: linking against Qt's frameworks records
-        # an rpath into this prefix, so the binary finds them wherever it is started from.
+        # No LD_LIBRARY_PATH counterpart is needed: the rpath below records this prefix into
+        # the binary, so it finds Qt's frameworks wherever it is started from. Qt Bridge for Rust
+        # links the frameworks as @rpath/... but records no rpath to resolve them by — its link
+        # flags come from a dependency's build script, and those reach no binary of ours — and
+        # the crate has no build script of its own to add one. Its README has
+        # DYLD_FRAMEWORK_PATH set instead, which this lane cannot lean on: a step runs under
+        # /bin/bash, and System Integrity Protection strips DYLD_* from the environment of every
+        # protected binary it starts, so cargo would never see it.
         run: |
           pipx install aqtinstall
           # pipx installs its entry points into PIPX_BIN_DIR, which this image puts on PATH
           # for interactive shells only — and a workflow step is not one. Ask pipx where it
           # put aqt rather than hoping the directory is on PATH.
           "$(pipx environment --value PIPX_BIN_DIR)/aqt" \
-            install-qt mac desktop 6.7.2 clang_64 -O "$HOME/Qt"
-          qt=$(ls -d "$HOME"/Qt/6.7.2/*/); qt="${qt%/}"
+            install-qt mac desktop 6.12.1 clang_64 -O "$HOME/Qt"
+          qt=$(ls -d "$HOME"/Qt/6.12.1/*/); qt="${qt%/}"
           echo "$qt/bin" >> "$GITHUB_PATH"
           echo "QMAKE=$qt/bin/qmake6" >> "$GITHUB_ENV"
-      - name: Install Qt 6.7.2 via aqt (Windows)
+          echo "RUSTFLAGS=-C link-arg=-Wl,-rpath,$qt/lib" >> "$GITHUB_ENV"
+      - name: Install Qt 6.12.1 via aqt (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
-        # 6.7.2 ships a win64_msvc2019_64 build and no 2022 one; the runner's MSVC 2022
-        # compiles the C++ shims against it, the two share an ABI. Windows reads no rpath,
-        # so Qt's DLLs are found through PATH — and that entry has to be a native path,
+        # 6.12 ships a win64_msvc2022_64 build, matching the runner's MSVC 2022. Windows reads no
+        # rpath, so Qt's DLLs are found through PATH — and that entry has to be a native path,
         # which is why this step is PowerShell rather than bash.
+        #
+        # aqt from a pinned commit of its own repository rather than its latest release: from 6.12
+        # on, Qt's online repository keeps each Windows compiler's build in a directory of its own
+        # (qt6_6121_msvc2022_64 rather than one qt6_6121 for all), and aqtinstall 3.3.0 — the
+        # newest on PyPI — still asks for the old single Updates.xml and finds nothing. Its master
+        # reads the new layout. The pin is a commit hash, so what runs here cannot change under
+        # this workflow; it goes back to a PyPI version once a release carries the fix. The other
+        # platforms' repositories kept their layout, so their lanes stay on the release.
+        #
+        # The same pin stands in release.yml's windows job: change the two together, or the
+        # release builds against an install this lane never tested.
         run: |
-          pipx install aqtinstall
-          aqt install-qt windows desktop 6.7.2 win64_msvc2019_64 -O "$HOME\Qt"
-          $qt = (Get-ChildItem -Directory "$HOME\Qt\6.7.2")[0].FullName
+          pipx install "git+https://github.com/miurahr/aqtinstall@4c759852b1108cc801d8e24979136b895b5155d4"
+          aqt install-qt windows desktop 6.12.1 win64_msvc2022_64 -O "$HOME\Qt"
+          $qt = (Get-ChildItem -Directory "$HOME\Qt\6.12.1")[0].FullName
           Add-Content -Path $env:GITHUB_PATH -Value "$qt\bin"
           Add-Content -Path $env:GITHUB_ENV -Value "QMAKE=$qt\bin\qmake6.exe"
       - run: cargo test --workspace --all-features

@@ -7,11 +7,14 @@ pkgdesc="Convert audiobooks and music into Tonie Audio Format (TAF) files"
 arch=('x86_64')
 url="https://github.com/mhert/taffle"
 license=('MIT')
+# Qt Bridge for Rust needs Qt 6.10 or newer with qtbase's and qtdeclarative's private headers;
+# Arch's qt6-base and qt6-declarative carry those headers themselves, so the makedepends need
+# nothing beside them.
 makedepends=('rust' 'qt6-base' 'qt6-declarative')
 
-# !lto: with makepkg's lto on, the cc crate compiles cxx-qt's C++ shims as GCC LTO objects,
-# whose symbols rustc's bundled rust-lld cannot see — the GUI link then fails on every
-# cxxbridge symbol those shims define.
+# !lto: with makepkg's lto on, the cc crate compiles the C++ shims Qt Bridge for Rust builds
+# through cxx-qt as GCC LTO objects, whose symbols rustc's bundled rust-lld cannot see — the GUI
+# link then fails on every cxxbridge symbol those shims define.
 # !debug: with debug on, makepkg builds with -C debuginfo=2 and splits the symbols out into a
 # -debug companion package. That companion is for maintainers rather than for the end users of
 # a release, so it is not produced; the binaries are stripped either way.
@@ -42,9 +45,20 @@ package_taffle-cli() {
 package_taffle-gui() {
   pkgdesc="Convert audiobooks and music into Tonie Audio Format (TAF) files (Qt GUI)"
   depends=('opus' 'qt6-base' 'qt6-declarative')
+  # The window links Qt Bridge for Rust statically, and that comes under the LGPL-3.0: the binary
+  # this package installs is MIT code and LGPL-3.0 code together.
+  license=('MIT' 'LGPL-3.0-only')
   cd "$srcdir/$pkgbase-$pkgver"
   install -Dm755 target/release/taffle-gui "$pkgdir/usr/bin/taffle-gui"
   install -Dm644 packaging/linux/taffle-gui.desktop "$pkgdir/usr/share/applications/taffle-gui.desktop"
   install -Dm644 packaging/linux/taffle.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/taffle.svg"
   install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  # What says which parts are LGPL-3.0, where their source is and how to relink, and the two
+  # licence texts it points at. Arch keeps a copy of the LGPL and GPL under
+  # /usr/share/licenses/common, but the notice names them as files beside it, so they go beside
+  # it here as well.
+  install -Dm644 -t "$pkgdir/usr/share/licenses/$pkgname/" \
+    packaging/licenses/THIRD-PARTY-NOTICES.txt \
+    packaging/licenses/LGPL-3.0.txt \
+    packaging/licenses/GPL-3.0.txt
 }

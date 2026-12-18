@@ -3,16 +3,19 @@
 #
 # What the excluded crate is gated by instead, stated as what actually exists:
 #
-# - taffle-gui: a headless `--smoke` self-test that boots the whole QML chrome under the
-#   offscreen platform, drives a fake batch through the bridge and model, and fails on any QML
-#   diagnostic. It runs inside the `cargo test --workspace` of all four OS lanes — Linux, both
-#   macOS runners and Windows — each of which installs a Qt for exactly that, and once more in
-#   every release lane that ships the GUI: the Debian, Ubuntu and Arch packages are installed, the
-#   Windows installer is run, the macOS app bundle is assembled and deployed, the Linux AppImage is
-#   packed and started, and the same self-test is put to the binary each of them leaves behind.
-#   What remains in the crate outside
-#   the worker's and plan's ordinary unit tests is chrome: QObject wiring and QML, none of it
-#   constructible off Qt.
+# - taffle-gui: excluded because it does not build at all without a Qt to link against, and the
+#   mutants job runs on a runner that has none. Most of what it decides does not need one to run:
+#   the session, the books, the row arithmetic, the lists' bookkeeping, the plan and the worker
+#   are all plain Rust, covered by the crate's own unit tests. Those run inside the
+#   `cargo test --workspace` of all four OS lanes — Linux, both macOS runners and Windows — each
+#   of which installs a Qt for the build, and so does the headless `--smoke` self-test, which
+#   boots the whole QML chrome under the offscreen platform, drives a fake batch through the Qt
+#   Bridge objects and lists, and fails on any QML diagnostic or a window that never loaded. Every
+#   release lane that ships the GUI puts the same self-test to the binary it leaves behind: the
+#   Debian, Ubuntu and Arch packages are installed, the Windows installer is run, the macOS app
+#   bundle is assembled and deployed, and the Linux AppImage is packed and started. Mutation
+#   testing of the session is a local check, run by hand with `--no-config` where a Qt is
+#   installed.
 exclude_globs = ["crates/taffle-gui/**"]
 
 # The mutants no test can ever kill, each one named on its own.

@@ -15,6 +15,35 @@ ignore = [
 version = 2
 allow = ["MIT", "Apache-2.0", "BSD-3-Clause", "Unicode-3.0", "MPL-2.0", "ISC", "Zlib"]
 
+# Qt Bridge for Rust, which taffle-gui's window runs on, and the crates it is split into. Each is
+# "LicenseRef-Qt-Commercial OR LGPL-3.0-only" — Qt's own terms, the same the Qt libraries the GUI
+# links already come under. Taken under the LGPL, and named crate by crate so that no other
+# dependency can arrive under it unnoticed.
+
+[[licenses.exceptions]]
+crate = "qtbridge"
+allow = ["LGPL-3.0-only", "LicenseRef-Qt-Commercial"]
+
+[[licenses.exceptions]]
+crate = "qtbridge-build-utils"
+allow = ["LGPL-3.0-only", "LicenseRef-Qt-Commercial"]
+
+[[licenses.exceptions]]
+crate = "qtbridge-gen"
+allow = ["LGPL-3.0-only", "LicenseRef-Qt-Commercial"]
+
+[[licenses.exceptions]]
+crate = "qtbridge-interfaces"
+allow = ["LGPL-3.0-only", "LicenseRef-Qt-Commercial"]
+
+[[licenses.exceptions]]
+crate = "qtbridge-runtime"
+allow = ["LGPL-3.0-only", "LicenseRef-Qt-Commercial"]
+
+[[licenses.exceptions]]
+crate = "qtbridge-type-lib"
+allow = ["LGPL-3.0-only", "LicenseRef-Qt-Commercial"]
+
 [bans]
 multiple-versions = "warn"
 

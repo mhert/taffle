@@ -26,13 +26,23 @@ sha256sum --ignore-missing -c SHA256SUMS
 # macOS ships no sha256sum: shasum -a 256 --ignore-missing -c SHA256SUMS
 ```
 
-**Debian and Ubuntu** — two packages per distro, each linking that distro's own libopus.
-Install either or both, and take the files built for the distro you are on:
+**Debian and Ubuntu** — the command as a package for Debian 13 and Ubuntu 24.04, each
+linking that distro's own libopus; take the file built for the distro you are on. Ubuntu
+26.04 has no command package of its own: take the Ubuntu 24.04 one, which installs there
+and asks for nothing but libopus.
 
 ```sh
 sudo apt install ./taffle-cli_<version>_amd64_debian13.deb
-sudo apt install ./taffle-gui_<version>_amd64_debian13.deb
 ```
+
+The window is packaged for Ubuntu 26.04 only: it needs Qt 6.10 or newer, and 26.04 is the
+first Debian or Ubuntu to ship one.
+
+```sh
+sudo apt install ./taffle-gui_<version>_amd64_ubuntu26.04.deb
+```
+
+On Debian 13 and Ubuntu 24.04 the window comes as the AppImage below instead.
 
 `taffle-cli` takes the place of the `taffle` package earlier releases carried: installing it over
 that one replaces it rather than colliding with it.
@@ -46,7 +56,8 @@ sudo pacman -U taffle-gui-<version>-1-x86_64.pkg.tar.zst
 
 **Other Linux** — the window as an AppImage: one file carrying the Qt it draws itself
 with and the libopus it decodes through, for the distros the packages above were not
-built for. It runs on a glibc of 2.35 or newer — Ubuntu 22.04, Debian 12, and anything
+built for — Debian 13 and Ubuntu 24.04 among them, whose Qt is too old for the window's
+package. It runs on a glibc of 2.35 or newer — Ubuntu 22.04, Debian 12, and anything
 younger. Nothing is installed: make it executable and run it.
 
 ```sh
@@ -107,14 +118,17 @@ Building needs a C toolchain and **libopus** — `libopus-dev` on Debian and Ubu
 slower and wants a CMake older than 4; installing the system library is the shorter
 road. Nothing is needed at runtime — a released binary carries what it needs.
 
-The window needs **Qt 6** on top of that, the development files rather than the
-libraries alone: its build script compiles the chrome into a QML module, and finds Qt
-through `qmake6` (or `qmake`) on `PATH`. That is `qt6-base-dev` and `qt6-declarative-dev`
-on Debian and Ubuntu, `qt6-base` and `qt6-declarative` on Arch, `qt` on Homebrew. Qt is
-needed where the window runs, too, for the QtQuick modules its chrome imports: Arch and
-Homebrew ship those in the same packages, Debian and Ubuntu split them into
-`qml6-module-qtquick*` packages of their own, and the `taffle-gui` deb names every one it
-loads.
+The window needs **Qt 6.10 or newer** on top of that (6.12 recommended), the development
+files rather than the libraries alone, qtbase's and qtdeclarative's private headers among
+them: it is built on [Qt Bridge for Rust](https://crates.io/crates/qtbridge), which compiles
+its bridge against that Qt and finds it through `qmake6` (or `qmake`) on `PATH` — there is no
+build script of the crate's own. That is `qt6-base-dev`, `qt6-base-private-dev`,
+`qt6-declarative-dev` and `qt6-declarative-private-dev` on Debian and Ubuntu (Ubuntu 26.04 or
+newer; older releases ship too old a Qt), `qt6-base` and `qt6-declarative` on Arch, `qt` on
+Homebrew; Qt's own installer and aqt ship the private headers with every Qt. Qt is needed
+where the window runs, too, for the QtQuick modules its chrome imports: Arch and Homebrew
+ship those in the same packages, Debian and Ubuntu split them into `qml6-module-qtquick*`
+packages of their own, and the `taffle-gui` deb names every one it loads.
 
 ## Usage
 
@@ -303,3 +317,28 @@ every constant it states.
 ## License
 
 Licensed under the MIT license ([LICENSE](LICENSE)).
+
+### Third-party licences
+
+The command line links nothing under the LGPL. The window does, twice:
+
+- It is built on [Qt Bridge for Rust](https://crates.io/crates/qtbridge) (the `qtbridge` crates,
+  0.4.1, by The Qt Company), which it takes under the **LGPL-3.0** and links **statically** into
+  `taffle-gui`. What lets anybody run the window with a modified Qt Bridge is this repository:
+  its complete source, with `Cargo.lock` pinning the exact versions a release was built from. A
+  `[patch.crates-io]` entry pointing at the modified crates and
+  `cargo build --release -p taffle-gui` relink it.
+- It draws itself with **Qt 6**, which it takes under the **LGPL-3.0** and links dynamically.
+  The Debian, Ubuntu and Arch packages use the distribution's Qt; the AppImage, the macOS bundle
+  and the Windows zip and installer carry Qt 6.12.1 as separate libraries that can be swapped for
+  another build of the same version. Qt's source is at
+  [download.qt.io](https://download.qt.io/official_releases/qt/6.12/6.12.1/), and the
+  third-party components Qt contains are listed in
+  [Licenses Used in Qt](https://doc.qt.io/qt-6/licenses-used-in-qt.html).
+
+Every window artifact carries [`THIRD-PARTY-NOTICES.txt`](packaging/licenses/THIRD-PARTY-NOTICES.txt)
+saying the same, together with the [LGPL-3.0](packaging/licenses/LGPL-3.0.txt) and the
+[GPL-3.0](packaging/licenses/GPL-3.0.txt) it adds its permissions to: beside the program in the
+macOS tarball and the Windows zip and install directory, in `/usr/share/doc/taffle-gui/` in the
+deb, in `/usr/share/licenses/taffle-gui/` in the Arch package, and in `usr/share/doc/taffle-gui/`
+inside the AppImage (`--appimage-extract` unpacks it).

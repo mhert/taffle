@@ -1,15 +1,21 @@
 //! Thin GUI frontend around the `taffle` library: the Qt boot, the smoke self-test, and
-//! nothing else — everything the chrome does lives behind `bridge`.
+//! nothing else — everything the chrome does lives behind `ui`.
 
-mod bridge;
+mod book;
 mod plan;
+mod rows;
+mod session;
+mod ui;
 mod worker;
 
+use std::cell::RefCell;
 use std::process::ExitCode;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::OnceLock;
+use std::rc::Rc;
 
-use cxx_qt_lib::{QGuiApplication, QQmlApplicationEngine, QUrl};
+use qtbridge::QApp;
+
+use ui::app::App;
+use ui::models::{FileList, Queue};
 
 const HELP: &str = "\
 taffle-gui (Qt frontend)
@@ -40,21 +46,6 @@ impl Cli {
     }
 }
 
-/// The parsed CLI, for the bridge's construction: QML instantiates the app object, so a
-/// constructor argument cannot carry these.
-static CLI: OnceLock<Cli> = OnceLock::new();
-
-/// The process's parsed CLI arguments.
-pub(crate) fn cli() -> &'static Cli {
-    CLI.get_or_init(Cli::default)
-}
-
-/// Set when the QML root component fails to load. Qt reports that through a signal and then
-/// carries on, leaving an engine with no window behind — the event loop would run forever with
-/// nothing to show — so the boot ends on this flag instead. It is a static because the handler
-/// that sets it may borrow nothing local: cxx-qt requires those closures to be `'static`.
-static ROOT_LOAD_FAILED: AtomicBool = AtomicBool::new(false);
-
 fn main() -> ExitCode {
     let cli = match Cli::parse(std::env::args().skip(1)) {
         Ok(cli) => cli,
@@ -67,23 +58,43 @@ fn main() -> ExitCode {
         print!("{HELP}");
         return ExitCode::SUCCESS;
     }
-    let _ = CLI.set(cli);
 
-    let mut app = QGuiApplication::new();
-    let mut engine = QQmlApplicationEngine::new();
-    // Kept alive across the load below: dropping the guard disconnects the handler.
-    let _load_failure = engine.as_mut().map(|engine| {
-        engine.on_object_creation_failed(|_, _| ROOT_LOAD_FAILED.store(true, Ordering::Relaxed))
-    });
-    if let Some(engine) = engine.as_mut() {
-        engine.load(&QUrl::from("qrc:/qt/qml/Taffle/qml/Main.qml"));
-    }
-    // A component compiled into the binary's own resources loads synchronously, so the failure
-    // has already been signalled by the time the load returns.
-    if ROOT_LOAD_FAILED.load(Ordering::Relaxed) {
+    // The window is handed all three objects rather than instantiating any of them, so the smoke
+    // flag reaches App as a constructor argument, and App holds the very lists the window draws.
+    let files = Rc::new(RefCell::new(FileList::default()));
+    let queue = Rc::new(RefCell::new(Queue::default()));
+    let app = Rc::new(RefCell::new(App::new(
+        cli.smoke,
+        files.clone(),
+        queue.clone(),
+    )));
+    ui::embed();
+    let code = QApp::new()
+        .application_name("Taffle")
+        .register::<App>()
+        .register::<FileList>()
+        .register::<Queue>()
+        .set_initial_object("app", app.clone())
+        .set_initial_object("files", files)
+        .set_initial_object("queue", queue)
+        .set_initial_property("smokeMode", &cli.smoke)
+        .load_qml_from_file(ui::MAIN_QML)
+        .run();
+    // A root component that fails to load is reported on stderr and ends the event loop at once,
+    // with the code a clean exit has: Qt Bridge offers no way to hear of the failure itself. So
+    // the window says it was built, from its own completion, which a root component that failed
+    // to load never reaches — and a run it never said so to has failed, whatever the code says.
+    // That holds for every run: somebody who started the window and saw none come up is told so,
+    // and so is whatever started it. A smoke run is held to its drill as well, which runs from the
+    // same completion and puts the rows the run is there to draw behind the window; the release
+    // lanes read a smoke run's exit code alone.
+    let (loaded, drilled) = app
+        .try_borrow()
+        .map_or((false, false), |app| (app.loaded(), app.drilled()));
+    if !loaded || (cli.smoke && !drilled) {
+        eprintln!("error: the window never loaded");
         return ExitCode::FAILURE;
     }
-    let code = app.as_mut().map_or(1, |app| app.exec());
     u8::try_from(code).map_or(ExitCode::FAILURE, ExitCode::from)
 }
 
@@ -132,29 +143,9 @@ mod tests {
         held
     }
 
-    /// End-to-end QML smoke test: boots the real binary under Qt's `offscreen` platform in
-    /// `--smoke` mode, which instantiates the whole chrome and drives a fake batch through it,
-    /// then exits. Any QML error (bad property, missing type, broken binding) surfaces as a
-    /// diagnostic on stderr and fails the test; a run that never finishes fails it too, at the
-    /// deadline below.
-    ///
-    /// Lives in the binary's unit tests because the cxx-qt C++ archive references bridge
-    /// symbols that only the binary target carries — a `tests/` integration target cannot
-    /// link against it.
-    #[test]
-    fn smoke_boots_the_chrome_headless() {
-        /// The whole budget one smoke run gets before it is killed and reported as stuck. The
-        /// boot it waits on takes 0.05 s offscreen on the machine this was written on, so the
-        /// rest is headroom for a cold, loaded CI box rather than time the work needs. What
-        /// the value has to clear is any honest boot; what it has to stay far below is the CI
-        /// job timeout, so a run that will never finish is reported here instead of being
-        /// swallowed when the job is killed.
-        const DEADLINE: Duration = Duration::from_secs(30);
-        /// How often the run is checked for having finished: short enough to add nothing
-        /// measurable to a boot counted in tens of milliseconds, long enough to leave the CPU
-        /// alone while waiting.
-        const POLL: Duration = Duration::from_millis(10);
-
+    /// The plain `taffle-gui` binary, built by cargo into the very directory this test binary
+    /// stands in.
+    fn built_binary() -> std::path::PathBuf {
         // <target>/<profile>/deps/taffle_gui-<hash> → <target>/<profile>/taffle-gui
         let mut binary = std::env::current_exe().expect("test binary path");
         binary.pop();
@@ -210,54 +201,96 @@ mod tests {
             binary.display()
         );
 
+        binary
+    }
+
+    /// The whole budget one run of the binary gets before it is killed and reported as stuck. The
+    /// boot it waits on takes 0.05 s offscreen on the machine this was written on, so the rest is
+    /// headroom for a cold, loaded CI box rather than time the work needs. What the value has to
+    /// clear is any honest boot; what it has to stay far below is the CI job timeout, so a run
+    /// that will never finish is reported here instead of being swallowed when the job is killed.
+    const DEADLINE: Duration = Duration::from_secs(30);
+    /// How often a run is checked for having finished: short enough to add nothing measurable to
+    /// a boot counted in tens of milliseconds, long enough to leave the CPU alone while waiting.
+    const POLL: Duration = Duration::from_millis(10);
+
+    /// The binary, set up to run the way every test here runs it: offscreen, on the software scene
+    /// graph, under `style`, with Qt's messages on stderr and both streams kept for reading.
+    fn headless(binary: &std::path::Path, style: &str) -> std::process::Command {
+        let mut command = std::process::Command::new(binary);
+        command
+            // No display server needed, and a software scene graph, so the run is the same on a
+            // bare CI machine as on a desktop.
+            .env("QT_QPA_PLATFORM", "offscreen")
+            .env("QT_QUICK_BACKEND", "software")
+            // A Qt Quick Controls style is QML in its own right, and the one a run picks up is
+            // the desktop's: anything that style logs lands on the very stream the scans below
+            // read, and a style the machine does not have fails the load outright. Naming the
+            // style is what keeps a desktop run and a bare CI run the same run — and naming one
+            // nobody has is how a test makes a window that never loads.
+            .env("QT_QUICK_CONTROLS_STYLE", style)
+            // Qt sends its messages to the systemd journal instead of stderr whenever it is
+            // built against libsystemd and started from a journal-backed session, which would
+            // leave the scans below reading an empty stream.
+            .env("QT_FORCE_STDERR_LOGGING", "1")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+
+        command
+    }
+
+    /// Runs `command` to its end and answers how it ended and what it said on stdout and stderr,
+    /// or fails the test where it has not ended by [`DEADLINE`].
+    ///
+    /// Waiting on a run without a deadline turns every way of not finishing — a root component
+    /// that fails to load and leaves the loop running, a quit that never comes, a window that
+    /// loaded in a run that was never told to leave — into a hang that reports nothing at all
+    /// until CI kills the whole job.
+    fn finish(command: &mut std::process::Command) -> (std::process::ExitStatus, String, String) {
+        let mut run = command.spawn().expect("running taffle-gui");
+        let deadline = Instant::now() + DEADLINE;
+        let finished = loop {
+            match run.try_wait().expect("polling the run") {
+                Some(status) => break Some(status),
+                None if Instant::now() >= deadline => {
+                    run.kill().expect("killing a run that would not finish");
+                    break None;
+                }
+                None => std::thread::sleep(POLL),
+            }
+        };
+        let output = run.wait_with_output().expect("the run's output");
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+
+        let Some(status) = finished else {
+            panic!("the run had not finished after {DEADLINE:?} and was killed:\n{stderr}");
+        };
+
+        (status, stdout, stderr)
+    }
+
+    /// End-to-end QML smoke test: boots the real binary under Qt's `offscreen` platform in
+    /// `--smoke` mode, which instantiates the whole chrome and drives a fake batch through it,
+    /// then exits. Any QML error (bad property, missing type, broken binding) surfaces as a
+    /// diagnostic on stderr and fails the test; a run that never finishes fails it too, at the
+    /// deadline.
+    ///
+    /// Lives in the binary's unit tests because the crate is a binary alone: there is no library
+    /// target for a `tests/` integration target to link against.
+    #[test]
+    fn smoke_boots_the_chrome_headless() {
+        let binary = built_binary();
+
         // Nothing of the conversion is real, so nothing of it may land on a disk: the run is held
         // to adding nothing to the directory it was started in, taking nothing out of it and
         // rewriting nothing that stands in it.
         let started_in = std::env::current_dir().expect("the directory the test runs in");
         let before = listing(&started_in);
 
-        let mut run = std::process::Command::new(&binary)
-            .arg("--smoke")
-            // No display server needed, and a software scene graph, so the run is the same
-            // on a bare CI machine as on a desktop.
-            .env("QT_QPA_PLATFORM", "offscreen")
-            .env("QT_QUICK_BACKEND", "software")
-            // A Qt Quick Controls style is QML in its own right, and the one a run picks up is
-            // the desktop's: anything that style logs lands on the very stream the scan below
-            // reads, and a style the machine does not have fails the load outright. Pinning the
-            // style Qt ships is what keeps a desktop run and a bare CI run the same run.
-            .env("QT_QUICK_CONTROLS_STYLE", "Basic")
-            // Qt sends its messages to the systemd journal instead of stderr whenever it is
-            // built against libsystemd and started from a journal-backed session, which would
-            // leave the scan below reading an empty stream.
-            .env("QT_FORCE_STDERR_LOGGING", "1")
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .expect("running taffle-gui --smoke");
+        // The style Qt ships, which every machine with a Qt Quick Controls has.
+        let (status, stdout, stderr) = finish(headless(&binary, "Basic").arg("--smoke"));
 
-        // Waiting on the run without a deadline turns every way of not finishing — a root
-        // component that fails to load, a quit that never comes — into a hang that reports
-        // nothing at all until CI kills the whole job.
-        let deadline = Instant::now() + DEADLINE;
-        let finished = loop {
-            match run.try_wait().expect("polling the smoke run") {
-                Some(status) => break Some(status),
-                None if Instant::now() >= deadline => {
-                    run.kill()
-                        .expect("killing a smoke run that would not finish");
-                    break None;
-                }
-                None => std::thread::sleep(POLL),
-            }
-        };
-        let output = run.wait_with_output().expect("the smoke run's output");
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let stdout = String::from_utf8_lossy(&output.stdout);
-
-        let Some(status) = finished else {
-            panic!("the smoke run had not finished after {DEADLINE:?} and was killed:\n{stderr}");
-        };
         assert!(status.success(), "smoke exited {status:?}:\n{stderr}");
         // A QML diagnostic always carries "<file>.qml:<line>" — unlike the loaded URL, Qt's own
         // logging categories, and anything console.log prints, none of which mean a failure.
@@ -284,5 +317,28 @@ mod tests {
             "the smoke run changed what stands in {}",
             started_in.display()
         );
+    }
+
+    /// A run whose window never loads fails, and says so: a Qt Quick Controls style the machine
+    /// does not have fails the load outright, and Qt Bridge ends that run with the code of a clean
+    /// exit. The self-test is held to it because the release lanes read its exit code alone; an
+    /// ordinary run is held to it because whoever started a window that never came up is owed
+    /// more than silence and a 0.
+    #[test]
+    fn a_run_whose_window_never_loads_fails() {
+        let binary = built_binary();
+
+        for args in [&["--smoke"][..], &[]] {
+            let (status, _, stderr) = finish(headless(&binary, "TaffleNoSuchStyle").args(args));
+
+            assert!(
+                !status.success(),
+                "a run with {args:?} that never loaded its window exited cleanly:\n{stderr}"
+            );
+            assert!(
+                stderr.contains("the window never loaded"),
+                "a run with {args:?} that never loaded its window did not say so:\n{stderr}"
+            );
+        }
     }
 }

@@ -1,9 +1,9 @@
 // The options panel: every flag a conversion takes on the command line, as something to type in or
-// switch on. What is typed goes into the bridge as it is typed, and what is shown is read back out
-// of the bridge on its revision — so a queued book opened again fills these fields with what was
+// switch on. What is typed goes into App as it is typed, and what is shown is read back out of App
+// whenever its fields change — so a queued book opened again fills these fields with what was
 // typed into them, and adding a book leaves them at their defaults.
 //
-// The field labels are the words the bridge names the fields by when it refuses one, so a refusal
+// The field labels are the words App names the fields by when it refuses one, so a refusal
 // always names something that is on the screen. They stand over their fields rather than beside
 // them: this is a column a third of the window wide, and a label as long as "Add pause each
 // chapter" beside a path would leave neither of them readable.
@@ -16,12 +16,12 @@ import Taffle
 ColumnLayout {
     id: panel
 
-    // The bridge every field is read off and typed into.
-    required property TaffleApp app
+    // What every field is read off and typed into.
+    required property App app
 
     // Where the browse dialog's pick goes: out as the URL the dialog gave, for whoever put this
-    // panel on the screen to turn into a path. It leaves as a URL rather than as the path the
-    // bridge wants because the rule that turns one into the other is written once, in the window
+    // panel on the screen to turn into a path. It leaves as a URL rather than as the path App
+    // wants because the rule that turns one into the other is written once, in the window
     // that owns this panel; a copy of it here would be a second rule to keep right.
     signal outputPicked(url file)
 
@@ -57,15 +57,9 @@ ColumnLayout {
             Layout.fillWidth: true
             // An empty field is the name the conversion derives from the first input, and this is
             // that name: what will be written, rather than a guess at what will be.
-            placeholderText: {
-                panel.app.revision;
-                panel.app.derivedOutput()
-            }
-            text: {
-                panel.app.revision;
-                panel.app.outputText()
-            }
-            onTextEdited: panel.app.setOutput(text)
+            placeholderText: panel.app.derivedOutput
+            text: panel.app.output
+            onTextEdited: panel.app.output = text
         }
         Button {
             text: qsTr("Browse…")
@@ -81,11 +75,8 @@ ColumnLayout {
         Layout.fillWidth: true
         // The example is the grammar itself, which no translation may move.
         placeholderText: "0:00,12:34,1:02:10.5"
-        text: {
-            panel.app.revision;
-            panel.app.chaptersText()
-        }
-        onTextEdited: panel.app.setChapters(text)
+        text: panel.app.chapters
+        onTextEdited: panel.app.chapters = text
     }
 
     Label {
@@ -95,11 +86,8 @@ ColumnLayout {
     TextField {
         Layout.fillWidth: true
         placeholderText: qsTr("seconds")
-        text: {
-            panel.app.revision;
-            panel.app.skipLeadingText()
-        }
-        onTextEdited: panel.app.setSkipLeading(text)
+        text: panel.app.skipLeading
+        onTextEdited: panel.app.skipLeading = text
     }
 
     Label {
@@ -109,11 +97,8 @@ ColumnLayout {
     TextField {
         Layout.fillWidth: true
         placeholderText: qsTr("seconds")
-        text: {
-            panel.app.revision;
-            panel.app.skipTrailingText()
-        }
-        onTextEdited: panel.app.setSkipTrailing(text)
+        text: panel.app.skipTrailing
+        onTextEdited: panel.app.skipTrailing = text
     }
 
     Label {
@@ -123,11 +108,8 @@ ColumnLayout {
     TextField {
         Layout.fillWidth: true
         placeholderText: qsTr("seconds")
-        text: {
-            panel.app.revision;
-            panel.app.addPauseLeadingText()
-        }
-        onTextEdited: panel.app.setAddPauseLeading(text)
+        text: panel.app.addPauseLeading
+        onTextEdited: panel.app.addPauseLeading = text
     }
 
     Label {
@@ -137,11 +119,8 @@ ColumnLayout {
     TextField {
         Layout.fillWidth: true
         placeholderText: qsTr("seconds")
-        text: {
-            panel.app.revision;
-            panel.app.addPauseEachText()
-        }
-        onTextEdited: panel.app.setAddPauseEach(text)
+        text: panel.app.addPauseEach
+        onTextEdited: panel.app.addPauseEach = text
     }
 
     Label {
@@ -152,11 +131,8 @@ ColumnLayout {
         Layout.fillWidth: true
         // Nothing typed is the book in one file, which is what the field stands empty for.
         placeholderText: "1"
-        text: {
-            panel.app.revision;
-            panel.app.piecesText()
-        }
-        onTextEdited: panel.app.setPieces(text)
+        text: panel.app.pieces
+        onTextEdited: panel.app.pieces = text
     }
 
     Label {
@@ -167,11 +143,8 @@ ColumnLayout {
         Layout.fillWidth: true
         // The example is the grammar itself, which no translation may move.
         placeholderText: "1,5,6"
-        text: {
-            panel.app.revision;
-            panel.app.splitAfterText()
-        }
-        onTextEdited: panel.app.setSplitAfter(text)
+        text: panel.app.splitAfter
+        onTextEdited: panel.app.splitAfter = text
     }
     Label {
         Layout.fillWidth: true
@@ -188,27 +161,18 @@ ColumnLayout {
     CheckBox {
         Layout.topMargin: panel.groupSpacing
         text: qsTr("Trim leading pause")
-        checked: {
-            panel.app.revision;
-            panel.app.trimLeading()
-        }
-        onToggled: panel.app.setTrimLeading(checked)
+        checked: panel.app.trimLeading
+        onToggled: panel.app.trimLeading = checked
     }
     CheckBox {
         text: qsTr("Trim pause at every chapter")
-        checked: {
-            panel.app.revision;
-            panel.app.trimEachChapter()
-        }
-        onToggled: panel.app.setTrimEachChapter(checked)
+        checked: panel.app.trimEachChapter
+        onToggled: panel.app.trimEachChapter = checked
     }
     CheckBox {
         text: qsTr("Extract cover art")
-        checked: {
-            panel.app.revision;
-            panel.app.extractCover()
-        }
-        onToggled: panel.app.setExtractCover(checked)
+        checked: panel.app.extractCover
+        onToggled: panel.app.extractCover = checked
     }
 
     Label {
