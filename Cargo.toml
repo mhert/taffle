@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/taf", "crates/taf-encode", "crates/taffle", "crates/taffle-cli", "crates/taffle-gui"]
 
 [workspace.package]
-version = "2.1.0"
+version = "3.0.0"
 edition = "2021"
 rust-version = "1.94"
 license = "MIT"
